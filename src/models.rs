@@ -96,6 +96,14 @@ pub struct Account {
     pub children: Vec<Account>,
 }
 
+/// Match an account itself or a descendant, respecting path component boundaries.
+pub fn account_in_subtree(account: &str, root: &str) -> bool {
+    account == root
+        || account
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Posting {
     pub account: String,
@@ -176,6 +184,53 @@ pub struct AccountAlias {
     pub account: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CashFlowRole {
+    Cash,
+    Opening,
+    Operating,
+    Savings,
+    Investing,
+    Financing,
+}
+
+impl std::fmt::Display for CashFlowRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cash => "cash",
+            Self::Opening => "opening",
+            Self::Operating => "operating",
+            Self::Savings => "savings",
+            Self::Investing => "investing",
+            Self::Financing => "financing",
+        })
+    }
+}
+
+impl std::str::FromStr for CashFlowRole {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "cash" => Ok(Self::Cash),
+            "opening" => Ok(Self::Opening),
+            "operating" => Ok(Self::Operating),
+            "savings" => Ok(Self::Savings),
+            "investing" => Ok(Self::Investing),
+            "financing" => Ok(Self::Financing),
+            _ => Err(format!(
+                "unknown cash-flow role `{value}`; expected cash, opening, operating, savings, investing, or financing"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CashFlowMapping {
+    pub role: CashFlowRole,
+    pub account: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct OptionalSections {
     pub aliases: bool,
@@ -189,6 +244,7 @@ pub struct Journal {
     pub metadata: JournalMetadata,
     pub accounts: Accounts,
     pub aliases: Vec<AccountAlias>,
+    pub cashflow: Vec<CashFlowMapping>,
     pub transactions: Vec<Transaction>,
     pub recurring_transactions: Vec<RecurringTransaction>,
 }
@@ -198,6 +254,19 @@ impl Journal {
             .iter()
             .find(|alias| alias.name == reference)
             .map_or(reference, |alias| alias.account.as_str())
+    }
+
+    pub fn cashflow_role(&self, account: &str) -> Option<CashFlowRole> {
+        self.cashflow
+            .iter()
+            .find(|mapping| account_in_subtree(account, &mapping.account))
+            .map(|mapping| mapping.role)
+    }
+
+    pub fn has_cash_mapping(&self) -> bool {
+        self.cashflow
+            .iter()
+            .any(|mapping| mapping.role == CashFlowRole::Cash)
     }
 
     pub fn sort_transactions(&mut self) {

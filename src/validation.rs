@@ -1,4 +1,6 @@
-use crate::models::{Journal, JournalMetadata, Posting, RecurringTransaction, Transaction};
+use crate::models::{
+    Journal, JournalMetadata, Posting, RecurringTransaction, Transaction, account_in_subtree,
+};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 
@@ -9,6 +11,7 @@ pub enum ValidationError {
     InvalidAlias(String),
     DuplicateAlias(String),
     AliasConflict(String),
+    CashFlowOverlap(String, String),
     Unbalanced(String),
     NotEnoughPostings,
     InvalidDescription,
@@ -27,6 +30,10 @@ impl std::fmt::Display for ValidationError {
                 write!(f, "recurring next date cannot precede its start date")
             }
             Self::UnknownAccount(account) => write!(f, "unknown account `{account}`"),
+            Self::CashFlowOverlap(account, other) => write!(
+                f,
+                "overlapping cash-flow mappings `{account}` and `{other}`; map each account subtree only once"
+            ),
             Self::InvalidAlias(name) => write!(f, "invalid alias `{name}`"),
             Self::DuplicateAlias(name) => write!(f, "duplicate alias `{name}`"),
             Self::AliasConflict(name) => write!(f, "alias `{name}` conflicts with an account name"),
@@ -186,6 +193,22 @@ pub fn validate_journal(journal: &Journal) -> Result<(), ValidationError> {
         }
         if journal.accounts.find_account(&alias.account).is_none() {
             return Err(ValidationError::UnknownAccount(alias.account.clone()));
+        }
+    }
+
+    for (index, mapping) in journal.cashflow.iter().enumerate() {
+        if journal.accounts.find_account(&mapping.account).is_none() {
+            return Err(ValidationError::UnknownAccount(mapping.account.clone()));
+        }
+        for other in &journal.cashflow[..index] {
+            if account_in_subtree(&mapping.account, &other.account)
+                || account_in_subtree(&other.account, &mapping.account)
+            {
+                return Err(ValidationError::CashFlowOverlap(
+                    mapping.account.clone(),
+                    other.account.clone(),
+                ));
+            }
         }
     }
 

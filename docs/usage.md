@@ -28,6 +28,24 @@ sou post 10 Assets/Bank Expenses/Food Lunch --date 15-03
 
 For current-year journals, `pnl` and `ledger` default to the current month; `bs` defaults to the current month-end. For other journal years, the defaults cover the whole year. Use explicit dates when entering transactions in a historical journal.
 
+## Cash flow
+
+`sou cf` reports operating, savings, investing, and financing cash movements. Configure `[CASHFLOW]` with at least one `cash = ACCOUNT` mapping and the relevant activity mappings first; missing configuration gives an actionable error. See [account roles and classification](journal-format.md#cash-flow-account-roles).
+
+```sh
+sou cf --month 4
+sou cf --year --by-month
+sou cf --from 01-04 --to 30-06 --format csv
+sou cf --year --format xlsx > cashflow.xlsx
+sou cf --year --format pdf > cashflow.pdf
+```
+
+It uses the same period shortcuts and export formats as `pnl`, defaults to the current month (the whole year for other journal years), and never modifies the journal. Only section totals are shown; empty activities are hidden. Receipts are positive and payments negative. Monthly/quarterly breakdowns include a summed Total column.
+
+The report shows **Net change in cash**, not opening/closing balances. Transactions touching configured `opening` accounts are excluded entirely, so the total excludes initialization and may differ from the cash-balance change. Keep opening entries separate from ordinary activity. Transfers inside cash and transactions with no cash postings do not inflate activity.
+
+Unmapped cash movements and mixed-sign noncash postings block the report, even when net cash movement is zero. Add missing account mappings to resolve unmapped movements. Mixed-sign transactions are currently unsupported: explicit overrides are deferred. Posting commands, recurring templates, and other reports are unchanged.
+
 ## Reporting periods
 
 Choose the reporting period, column breakdown, and account depth:

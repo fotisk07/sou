@@ -130,6 +130,7 @@ sou bs --year
 - `ledger` shows an account's transactions and running balance.
 - `pnl` shows income and expenses over a period.
 - `bs` shows assets, liabilities, and equity at a point in time.
+- `cf` shows cash movements by operating, savings, investing, and financing activity once you configure `[CASHFLOW]`. See the [cash-flow guide](docs/usage.md#cash-flow), including opening-balance exclusions and classification limits.
 
 Export a report when you need to share it or work in a spreadsheet:
 

@@ -74,6 +74,25 @@ pub(crate) enum Commands {
         #[arg(long, default_value_t = 1, display_order = 52)]
         depth: usize,
     },
+    /// Show cash movements, excluding configured opening-balance transactions.
+    #[command(
+        after_help = "Default: current month; other journal years: all dates. Requires [CASHFLOW] account mappings."
+    )]
+    Cf {
+        #[command(flatten)]
+        period: PeriodArgs,
+        #[command(flatten)]
+        shortcuts: PeriodShortcuts,
+        /// Output format; redirect xlsx/pdf output to a file.
+        #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
+        format: ReportFormat,
+        /// Break the selected period into monthly columns.
+        #[arg(long, conflicts_with = "by_quarter", display_order = 50)]
+        by_month: bool,
+        /// Break the selected period into quarterly columns.
+        #[arg(long, display_order = 51)]
+        by_quarter: bool,
+    },
     /// Show the balance sheet.
     #[command(
         display_order = 4,

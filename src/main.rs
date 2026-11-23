@@ -59,6 +59,7 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
             metadata,
             accounts: Accounts::new(),
             aliases: Vec::new(),
+            cashflow: Vec::new(),
             transactions: Vec::new(),
             recurring_transactions: Vec::new(),
         };
@@ -135,6 +136,30 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
                 vec![("Amount".to_string(), queries::pnl(&journal, range))]
             };
             output::pnl(&columns, &journal.metadata, depth, format)
+        }
+        Commands::Cf {
+            period,
+            shortcuts,
+            format,
+            by_month,
+            by_quarter,
+        } => {
+            let range = period
+                .request(shortcuts.selection())
+                .resolve(journal.metadata.year, Zoned::now().date())?;
+            let breakdown = if by_month {
+                Some(dates::PeriodBreakdown::Month)
+            } else if by_quarter {
+                Some(dates::PeriodBreakdown::Quarter)
+            } else {
+                None
+            };
+            let columns = if let Some(breakdown) = breakdown {
+                queries::cf_breakdown(&journal, range, breakdown)?
+            } else {
+                vec![("Amount".to_string(), queries::cf(&journal, range)?)]
+            };
+            output::cf(&columns, &journal.metadata, format)
         }
         Commands::Bs {
             date,

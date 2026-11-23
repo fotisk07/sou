@@ -57,6 +57,12 @@ fn format_journal(journal: &Journal) -> String {
 
     if journal.sections.cashflow {
         text.push_str("\n[CASHFLOW]\n");
+        if !journal.cashflow.is_empty() {
+            text.push('\n');
+        }
+        for mapping in &journal.cashflow {
+            text.push_str(&format!("{} = {}\n", mapping.role, mapping.account));
+        }
     }
 
     if journal.sections.recurring {

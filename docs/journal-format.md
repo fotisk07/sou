@@ -73,7 +73,7 @@ Use these sections in this order:
 1. `[JOURNAL]` — required metadata.
 2. `[ACCOUNTS]` — account hierarchy.
 3. `[ALIASES]` — optional account shortcuts.
-4. `[CASHFLOW]` — optional placeholder for future cash-flow configuration; currently must be empty.
+4. `[CASHFLOW]` — optional cash-flow account roles.
 5. `[RECURRING]` — optional recurring templates.
 6. `[TRANSACTIONS]` — recorded transactions; this section must exist even when empty.
 
@@ -179,6 +179,59 @@ sou ledger bank --year
 Alias names must be unique, must not conflict with account names, and follow the account-name restrictions. They also cannot start with `-` or contain `=`.
 
 Use full account paths in the file's transaction and recurring-template postings; aliases are shortcuts for CLI input, not replacements for stored account paths.
+
+## Cash-flow account roles
+
+The optional `[CASHFLOW]` section assigns existing account subtrees to reporting roles. Use one full account path per line; repeat a role to include multiple paths:
+
+```text
+[CASHFLOW]
+
+cash = Assets/Bank
+cash = Assets/Cash
+operating = Income
+operating = Expenses
+operating = Assets/Receivables
+operating = Liabilities/CreditCard
+savings = Assets/Savings
+investing = Assets/Investments
+financing = Liabilities/Loans
+opening = Equity/OpeningBalances
+```
+
+Every path must already exist under `[ACCOUNTS]`. These examples are not required account names. Aliases are not accepted here.
+
+| Role | Meaning |
+| --- | --- |
+| `cash` | Accounts whose combined cash balance the statement tracks. |
+| `operating` | Ordinary income, expenses, receivables, and payables; includes interest paid. |
+| `savings` | Designated savings accounts outside the cash boundary. |
+| `investing` | Investments and long-term assets. |
+| `financing` | Borrowing and principal repayments. |
+| `opening` | Initialization accounts; any transaction touching one is excluded entirely from cash flow. |
+
+Role names are lowercase and limited to those six values. Each path includes all descendants. Duplicate and overlapping mappings are rejected, whether within one role or across roles: for example, mapping both `Assets` and `Assets/Bank` is invalid. There are no descendant overrides. Sibling paths such as `Assets/Bank` and `Assets/Bank2` do not overlap.
+
+There is no comma-separated list syntax: a comma is part of an account name. Repeat the role on separate lines instead. Omit unused roles rather than writing blank mappings such as `investing =`.
+
+Missing roles have no implicit defaults. An absent or empty section is valid, and even a nonempty section without a `cash` mapping remains valid for `sou check` and unrelated commands. Cash-flow reporting requires at least one cash mapping. Movements involving unmapped accounts cannot be automatically classified; they must not be dropped or silently treated as operating.
+
+`sou cf` shows activity totals and **Net change in cash**, without opening or closing balances. Configured opening transactions are excluded, so this total may differ from the actual cash-balance change. Keep initialization entries separate from ordinary activity: any transaction with a posting to an `opening` account or descendant is excluded as a whole, even if it contains other activity. Other equity accounts are not automatically excluded; map them to financing when appropriate.
+
+Mappings do not change postings, balances, or existing reports. Journal-writing commands preserve their order and content, normalizing spacing.
+
+### Automatic classification
+
+After excluding opening transactions:
+
+- Transactions without nonzero postings to configured cash accounts are ignored.
+- Transfers entirely within cash produce no activity.
+- If all nonzero noncash postings have mapped activity roles and share the same sign, their negated amounts are assigned to those roles. This handles ordinary receipts, savings/investment transfers, borrowing, and principal-plus-interest splits.
+- Unmapped accounts or opposing signs among noncash postings block the report. Errors identify the transaction and explain the problem. This includes unresolved transactions with zero net cash movement. Zero-value postings do not cause classification failures.
+
+Mixed-sign transactions may include noncash funding, so Sou does not infer gross cash receipts/payments from them. For example, a property bought with 50,000 cash and a 200,000 mortgage paid directly to the seller must not be reported as 250,000 of investing outflow and 200,000 of cash borrowing.
+
+Explicit overrides are not supported yet, so mixed-sign transactions currently prevent reporting for periods containing them. They remain valid journal entries: classification is only required by `sou cf`, not by posting commands, `sou check`, or other reports.
 
 ## Recurring templates
 

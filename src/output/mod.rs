@@ -164,6 +164,55 @@ pub fn pnl(
     )
 }
 
+pub fn cf(
+    columns: &[(String, crate::queries::CfReport)],
+    metadata: &JournalMetadata,
+    format: ReportFormat,
+) -> Result<Option<String>, String> {
+    let range = columns
+        .last()
+        .expect("at least one cash-flow column")
+        .1
+        .range;
+    let mut rows = Vec::new();
+    for (index, (_, name)) in crate::queries::CF_ACTIVITIES.iter().enumerate() {
+        if columns.iter().any(|(_, report)| report.active[index]) {
+            rows.push(ReportRow {
+                name: (*name).into(),
+                path: (*name).into(),
+                depth: 0,
+                kind: RowKind::Subtotal,
+                amounts: columns
+                    .iter()
+                    .map(|(_, report)| report.amounts[index])
+                    .collect(),
+            });
+        }
+    }
+    rows.push(ReportRow {
+        name: "Net change in cash".into(),
+        path: "Net change in cash".into(),
+        depth: 0,
+        kind: RowKind::Result,
+        amounts: columns
+            .iter()
+            .map(|(_, report)| report.amounts.iter().sum())
+            .collect(),
+    });
+    render(
+        &Report {
+            title: "Cash Flow Statement",
+            period: text::format_period(range, metadata.year),
+            columns: columns.iter().map(|(label, _)| label.clone()).collect(),
+            has_total_column: columns.len() > 1,
+            rows,
+        },
+        metadata,
+        0,
+        format,
+    )
+}
+
 pub fn bs(
     columns: &[(String, BsReport)],
     metadata: &JournalMetadata,

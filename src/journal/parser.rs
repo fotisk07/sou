@@ -1,6 +1,6 @@
 use crate::models::{
-    Account, AccountAlias, Accounts, Journal, JournalMetadata, OptionalSections, Posting,
-    RecurringTransaction, Transaction,
+    Account, AccountAlias, Accounts, CashFlowMapping, Journal, JournalMetadata, OptionalSections,
+    Posting, RecurringTransaction, Transaction,
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -54,11 +54,8 @@ pub fn parse_journal(journal_text: &str) -> Result<Journal, ParseError> {
     let (before_recurring, recurring_text) = recurring.unwrap_or((before_transactions, ""));
     let cashflow = before_recurring.split_once("[CASHFLOW]");
     let (account_sections, cashflow_text) = cashflow.unwrap_or((before_recurring, ""));
-    if !cashflow_text.trim().is_empty() {
-        return Err(ParseError::new(
-            "[CASHFLOW] configuration is not supported yet; leave the section empty",
-        ));
-    }
+    let cashflow_line = accounts_line + account_sections.bytes().filter(|&b| b == b'\n').count();
+    let cashflow_mappings = parse_cashflow(cashflow_text, cashflow_line)?;
     let (accounts_text, aliases_text) = account_sections
         .split_once("[ALIASES]")
         .map_or((account_sections, None), |(accounts, aliases)| {
@@ -85,6 +82,7 @@ pub fn parse_journal(journal_text: &str) -> Result<Journal, ParseError> {
         metadata,
         accounts,
         aliases,
+        cashflow: cashflow_mappings,
         transactions,
         recurring_transactions,
     })
@@ -158,6 +156,35 @@ fn parse_accounts(accounts_text: &str, section_line: usize) -> Result<Accounts, 
         });
     }
     Ok(accounts)
+}
+
+fn parse_cashflow(text: &str, section_line: usize) -> Result<Vec<CashFlowMapping>, ParseError> {
+    let mut mappings = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let line_number = section_line + index;
+        let (role, account) = line
+            .split_once('=')
+            .ok_or_else(|| ParseError::at(line_number, "expected ROLE = ACCOUNT in [CASHFLOW]"))?;
+        let role = role
+            .trim()
+            .parse()
+            .map_err(|error: String| ParseError::at(line_number, error))?;
+        let account = account.trim();
+        if account.is_empty() {
+            return Err(ParseError::at(
+                line_number,
+                "cash-flow mapping needs an account path; omit unused roles instead of leaving them blank",
+            ));
+        }
+        mappings.push(CashFlowMapping {
+            role,
+            account: account.to_string(),
+        });
+    }
+    Ok(mappings)
 }
 
 fn parse_aliases(text: &str, section_line: usize) -> Result<Vec<AccountAlias>, ParseError> {

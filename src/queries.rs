@@ -1,5 +1,5 @@
 use crate::dates::{DateRange, PeriodBreakdown};
-use crate::models::{Account, Journal, Transaction};
+use crate::models::{Account, CashFlowRole, Journal, Transaction};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -60,6 +60,91 @@ pub fn ledger(journal: &Journal, path: &str, range: DateRange) -> Option<LedgerR
         opening,
         entries,
     })
+}
+
+pub const CF_ACTIVITIES: [(CashFlowRole, &str); 4] = [
+    (CashFlowRole::Operating, "Operating"),
+    (CashFlowRole::Savings, "Savings"),
+    (CashFlowRole::Investing, "Investing"),
+    (CashFlowRole::Financing, "Financing"),
+];
+
+pub struct CfReport {
+    pub range: DateRange,
+    pub amounts: [Decimal; 4],
+    pub active: [bool; 4],
+}
+
+/// Summarize cash activity, excluding whole opening-balance transactions.
+pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
+    if !journal.has_cash_mapping() {
+        return Err("cash-flow reporting requires [CASHFLOW] with at least one cash = ACCOUNT mapping; add it before [RECURRING] or [TRANSACTIONS] in your journal".into());
+    }
+    let mut report = CfReport {
+        range,
+        amounts: [Decimal::ZERO; 4],
+        active: [false; 4],
+    };
+    for transaction in range.transactions(journal) {
+        let role = |posting: &crate::models::Posting| journal.cashflow_role(&posting.account);
+        if transaction
+            .postings
+            .iter()
+            .any(|p| role(p) == Some(CashFlowRole::Opening))
+            || !transaction
+                .postings
+                .iter()
+                .any(|p| !p.amount.is_zero() && role(p) == Some(CashFlowRole::Cash))
+        {
+            continue;
+        }
+        let mut sign = None;
+        for posting in transaction
+            .postings
+            .iter()
+            .filter(|p| !p.amount.is_zero() && role(p) != Some(CashFlowRole::Cash))
+        {
+            let unresolved = |reason: String| {
+                format!(
+                    "cannot classify {} {}: {reason}",
+                    transaction.date, transaction.description
+                )
+            };
+            let activity = role(posting).ok_or_else(|| {
+                unresolved(format!(
+                    "unmapped account `{}`; add its role to [CASHFLOW]",
+                    posting.account
+                ))
+            })?;
+            let positive = posting.amount > Decimal::ZERO;
+            if sign.is_some_and(|previous| previous != positive) {
+                return Err(unresolved("opposing noncash posting signs; automatic classification is unsafe and explicit overrides are not supported yet".into()));
+            }
+            sign = Some(positive);
+            let index = CF_ACTIVITIES
+                .iter()
+                .position(|(role, _)| *role == activity)
+                .expect("noncash, non-opening role is an activity");
+            report.amounts[index] -= posting.amount;
+            report.active[index] = true;
+        }
+    }
+    Ok(report)
+}
+
+pub fn cf_breakdown(
+    journal: &Journal,
+    range: DateRange,
+    breakdown: PeriodBreakdown,
+) -> Result<Vec<(String, CfReport)>, String> {
+    let total = cf(journal, range)?;
+    let mut columns = breakdown
+        .periods(range, journal.metadata.year)?
+        .into_iter()
+        .map(|(label, period)| Ok((label, cf(journal, period)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    columns.push(("Total".to_string(), total));
+    Ok(columns)
 }
 
 pub struct AccountBalanceRow {
@@ -254,6 +339,78 @@ mod tests {
         .unwrap();
         validate_journal(&journal).unwrap();
         journal
+    }
+
+    fn cash_journal(transactions: &str) -> Journal {
+        let mut journal = journal(transactions);
+        journal.cashflow = [
+            (CashFlowRole::Cash, "Assets/Bank"),
+            (CashFlowRole::Savings, "Assets/BankOther"),
+            (CashFlowRole::Opening, "Equity/Capital"),
+            (CashFlowRole::Operating, "Income"),
+            (CashFlowRole::Operating, "Expenses"),
+            (CashFlowRole::Financing, "Liabilities/Loan"),
+        ]
+        .into_iter()
+        .map(|(role, account)| crate::models::CashFlowMapping {
+            role,
+            account: account.into(),
+        })
+        .collect();
+        validate_journal(&journal).unwrap();
+        journal
+    }
+
+    #[test]
+    fn cash_flow_classifies_splits_and_excludes_opening_and_noncash_entries() {
+        let journal = cash_journal(
+            "2024-01-01 Opening\n  Assets/Bank 1000\n  Assets/BankOther 500\n  Equity/Capital -1500\n\
+             2024-01-01 Salary\n  Assets/Bank/Checking 200\n  Income/Sales -200\n\
+             2024-01-02 Savings\n  Assets/Bank -40\n  Assets/BankOther 40\n\
+             2024-01-03 Repayment\n  Assets/Bank -110\n  Liabilities/Loan 100\n  Expenses/Food 10\n\
+             2024-01-04 Internal\n  Assets/Bank -10\n  Assets/Bank/Checking 10\n\
+             2024-01-05 Noncash\n  Assets/BankOther 50\n  Liabilities/Loan -50\n",
+        );
+        let report = cf(&journal, DateRange::default()).unwrap();
+        assert_eq!(
+            report.amounts.map(|amount| amount.to_string()),
+            ["190", "-40", "0", "-100"]
+        );
+        let columns = cf_breakdown(&journal, DateRange::default(), PeriodBreakdown::Month).unwrap();
+        assert_eq!(columns.last().unwrap().1.amounts, report.amounts);
+    }
+
+    #[test]
+    fn cash_flow_blocks_unmapped_and_mixed_sign_movements_even_with_zero_net_cash() {
+        for postings in [
+            "  Assets/Bank -10\n  Assets/Bank/Checking 10\n  Income/Sales -5\n  Expenses/Food 5\n",
+            "  Assets/Bank -50\n  Assets/BankOther 250\n  Liabilities/Loan -200\n",
+        ] {
+            let journal = cash_journal(&format!("2024-01-02 Ambiguous\n{postings}"));
+            assert!(
+                cf(&journal, DateRange::default())
+                    .err()
+                    .unwrap()
+                    .contains("2024-01-02 Ambiguous")
+            );
+        }
+        let mut journal = cash_journal("2024-01-02 Food\n  Assets/Bank -10\n  Expenses/Food 10\n");
+        journal
+            .cashflow
+            .retain(|mapping| mapping.account != "Expenses");
+        assert!(
+            cf(&journal, DateRange::default())
+                .err()
+                .unwrap()
+                .contains("unmapped account `Expenses/Food`")
+        );
+        journal.cashflow.clear();
+        assert!(
+            cf(&journal, DateRange::default())
+                .err()
+                .unwrap()
+                .contains("cash = ACCOUNT")
+        );
     }
 
     #[test]
