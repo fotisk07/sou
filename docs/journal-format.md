@@ -35,6 +35,8 @@ Expenses
 bank = Assets/Bank
 food = Expenses/Food
 
+[CASHFLOW]
+
 [RECURRING]
 
 weekly 2026-03-16 Lunch
@@ -71,8 +73,13 @@ Use these sections in this order:
 1. `[JOURNAL]` — required metadata.
 2. `[ACCOUNTS]` — account hierarchy.
 3. `[ALIASES]` — optional account shortcuts.
-4. `[RECURRING]` — optional recurring templates.
-5. `[TRANSACTIONS]` — recorded transactions; this section must exist even when empty.
+4. `[CASHFLOW]` — optional placeholder for future cash-flow configuration; currently must be empty.
+5. `[RECURRING]` — optional recurring templates.
+6. `[TRANSACTIONS]` — recorded transactions; this section must exist even when empty.
+
+`sou init` includes every section, leaving aliases, cash-flow configuration, recurring templates, and transactions empty. It also includes every metadata field; `author:` may be blank.
+
+Optional sections may be omitted or left empty. Both represent an unconfigured feature, and neither prevents `sou check` or unrelated commands from working. Commands that need a section explain how to add it when it is missing. In particular, all `sou recur` commands require `[RECURRING]`; an empty section is sufficient. Supplied content must always be valid. Whole-file rewrites preserve whether optional sections are present, including empty sections.
 
 Section names are uppercase. Blank lines separate entries for readability. Use spaces, not tabs, for indentation: two spaces per account level and two spaces before transaction postings and recurring-template fields.
 
@@ -175,7 +182,9 @@ Use full account paths in the file's transaction and recurring-template postings
 
 ## Recurring templates
 
-The optional `[RECURRING]` section stores schedules separately from recorded transactions:
+The optional `[RECURRING]` section stores schedules separately from recorded transactions. All `sou recur` commands require this section. If it is missing, add an empty `[RECURRING]` header before `[TRANSACTIONS]`, then retry. An empty section lists no templates and has nothing to post; `sou recur add` can populate it.
+
+Example template:
 
 ```text
 [RECURRING]

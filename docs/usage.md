@@ -18,6 +18,8 @@ A journal has one year and one currency. Set these when creating it:
 sou init --year 2026 --currency EUR --author "Your name"
 ```
 
+`sou init` includes all metadata fields and supported section headers. `author:` may be blank; optional sections start empty, without guessed configuration. Existing journals may omit optional sections: `sou check` and unrelated commands still work. A command requiring a missing section fails with instructions for adding it. Journal-writing commands preserve empty optional sections and do not introduce omitted ones.
+
 Command-line dates use `DD-MM` within that journal year. Use `--date DD-MM` when posting to choose a date instead of today:
 
 ```sh
@@ -107,6 +109,8 @@ sou recur post
 ```
 
 Templates are monthly by default. You can also use `--day`, `--week`, or `--biweekly`. Use `--start DD-MM` to choose the first occurrence; otherwise it starts today in a current-year journal.
+
+All `sou recur` commands require `[RECURRING]`. If your journal omits it, add an empty `[RECURRING]` section before `[TRANSACTIONS]`, then retry. No templates are required to use `list` or `post`; an empty section simply has nothing to list or post.
 
 Previewing with `--dry-run` lets you inspect the proposed entries before writing them. See `sou recur post --help` for cutoff options, and the [journal-format reference](journal-format.md#recurring-templates) before editing a template's schedule directly.
 

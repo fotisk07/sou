@@ -1,6 +1,6 @@
 use crate::models::{
-    Account, AccountAlias, Accounts, Journal, JournalMetadata, Posting, RecurringTransaction,
-    Transaction,
+    Account, AccountAlias, Accounts, Journal, JournalMetadata, OptionalSections, Posting,
+    RecurringTransaction, Transaction,
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -50,9 +50,15 @@ pub fn parse_journal(journal_text: &str) -> Result<Journal, ParseError> {
             .bytes()
             .filter(|&byte| byte == b'\n')
             .count();
-    let (account_sections, recurring_text) = before_transactions
-        .split_once("[RECURRING]")
-        .unwrap_or((before_transactions, ""));
+    let recurring = before_transactions.split_once("[RECURRING]");
+    let (before_recurring, recurring_text) = recurring.unwrap_or((before_transactions, ""));
+    let cashflow = before_recurring.split_once("[CASHFLOW]");
+    let (account_sections, cashflow_text) = cashflow.unwrap_or((before_recurring, ""));
+    if !cashflow_text.trim().is_empty() {
+        return Err(ParseError::new(
+            "[CASHFLOW] configuration is not supported yet; leave the section empty",
+        ));
+    }
     let (accounts_text, aliases_text) = account_sections
         .split_once("[ALIASES]")
         .map_or((account_sections, None), |(accounts, aliases)| {
@@ -65,12 +71,17 @@ pub fn parse_journal(journal_text: &str) -> Result<Journal, ParseError> {
     } else {
         Vec::new()
     };
-    let recurring_line = accounts_line + account_sections.bytes().filter(|&b| b == b'\n').count();
+    let recurring_line = accounts_line + before_recurring.bytes().filter(|&b| b == b'\n').count();
     let transactions = parse_transactions(transactions_text, transactions_line)?;
     let recurring_transactions = parse_recurring(recurring_text, recurring_line)?;
     let metadata = parse_metadata(metadata_text, metadata_line)?;
 
     Ok(Journal {
+        sections: OptionalSections {
+            aliases: aliases_text.is_some(),
+            cashflow: cashflow.is_some(),
+            recurring: recurring.is_some(),
+        },
         metadata,
         accounts,
         aliases,

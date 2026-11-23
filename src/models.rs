@@ -177,7 +177,15 @@ pub struct AccountAlias {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct OptionalSections {
+    pub aliases: bool,
+    pub cashflow: bool,
+    pub recurring: bool,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Journal {
+    pub sections: OptionalSections,
     pub metadata: JournalMetadata,
     pub accounts: Accounts,
     pub aliases: Vec<AccountAlias>,

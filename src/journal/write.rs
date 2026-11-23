@@ -48,21 +48,30 @@ fn format_journal(journal: &Journal) -> String {
     text.push_str("[ACCOUNTS]\n\n");
     text.push_str(&format_accounts(&journal.accounts));
 
-    if !journal.aliases.is_empty() {
+    if journal.sections.aliases {
         text.push_str("\n[ALIASES]\n\n");
         for alias in &journal.aliases {
             text.push_str(&format!("{} = {}\n", alias.name, alias.account));
         }
     }
 
-    text.push_str("\n[RECURRING]\n");
-    for recurring in &journal.recurring_transactions {
-        text.push_str(&format!(
-            "\n{} {} {}\n  next: {}\n",
-            recurring.frequency, recurring.start_date, recurring.description, recurring.next_date,
-        ));
-        for posting in &recurring.postings {
-            text.push_str(&format!("  {}  {:.2}\n", posting.account, posting.amount));
+    if journal.sections.cashflow {
+        text.push_str("\n[CASHFLOW]\n");
+    }
+
+    if journal.sections.recurring {
+        text.push_str("\n[RECURRING]\n");
+        for recurring in &journal.recurring_transactions {
+            text.push_str(&format!(
+                "\n{} {} {}\n  next: {}\n",
+                recurring.frequency,
+                recurring.start_date,
+                recurring.description,
+                recurring.next_date,
+            ));
+            for posting in &recurring.postings {
+                text.push_str(&format!("  {}  {:.2}\n", posting.account, posting.amount));
+            }
         }
     }
     // Transactions are last so journal entries remain easy to browse and append.

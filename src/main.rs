@@ -10,7 +10,8 @@ mod validation;
 
 use crate::cli::{Cli, Commands, RecurCommands};
 use crate::models::{
-    Account, Accounts, Journal, JournalMetadata, Posting, RecurringTransaction, Transaction,
+    Account, Accounts, Journal, JournalMetadata, OptionalSections, Posting, RecurringTransaction,
+    Transaction,
 };
 use crate::validation::{
     validate_account_path, validate_metadata, validate_recurring, validate_transaction,
@@ -50,6 +51,11 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
         };
         validate_metadata(&metadata)?;
         let journal = Journal {
+            sections: OptionalSections {
+                aliases: true,
+                cashflow: true,
+                recurring: true,
+            },
             metadata,
             accounts: Accounts::new(),
             aliases: Vec::new(),
@@ -67,6 +73,13 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
     }
 
     let mut journal = journal::load_journal(&cli.journal_path)?;
+
+    if matches!(cli.command, Commands::Recur { .. }) && !journal.sections.recurring {
+        return Err(
+            "recurring commands require a [RECURRING] section; add an empty [RECURRING] section before [TRANSACTIONS] in your journal, then retry"
+                .to_string(),
+        );
+    }
 
     match cli.command {
         Commands::Init { .. } => unreachable!("initialization handled before loading"),
