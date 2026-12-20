@@ -1,7 +1,7 @@
 use crate::{
     completion,
     dates::{DateRequest, PeriodShortcut},
-    models::RecurrenceFrequency,
+    models::{CashFlowOverride, RecurrenceFrequency},
     output::ReportFormat,
 };
 use clap::{Args, Parser, Subcommand};
@@ -158,6 +158,9 @@ pub(crate) enum Commands {
         /// Description; quotes optional.
         #[arg(required = true, num_args = 1..)]
         description: Vec<String>,
+        /// Complete cash-flow breakdown; repeat for multiple sections.
+        #[arg(long, value_name = "SECTION=AMOUNT")]
+        cashflow: Vec<CashFlowOverride>,
         /// Posting date in the journal year.
         #[arg(short, long, value_name = "DD-MM", default_value_t = Zoned::now().date().strftime("%d-%m").to_string())]
         date: String,
@@ -173,6 +176,9 @@ pub(crate) enum Commands {
         /// Alternating account paths and signed amounts, which must sum to zero.
         #[arg(required = true, num_args = 1.., value_name = "ACCOUNT_AMOUNT", allow_negative_numbers = true)]
         postings: Vec<String>,
+        /// Complete cash-flow breakdown; repeat for multiple sections.
+        #[arg(long, value_name = "SECTION=AMOUNT")]
+        cashflow: Vec<CashFlowOverride>,
         /// Posting date in the journal year.
         #[arg(short, long, value_name = "DD-MM", default_value_t = Zoned::now().date().strftime("%d-%m").to_string())]
         date: String,

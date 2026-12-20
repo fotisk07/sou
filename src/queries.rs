@@ -98,6 +98,17 @@ pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
         {
             continue;
         }
+        if !transaction.cashflow.is_empty() {
+            for annotation in &transaction.cashflow {
+                let index = CF_ACTIVITIES
+                    .iter()
+                    .position(|(role, _)| *role == annotation.role)
+                    .expect("validated override uses an activity role");
+                report.amounts[index] += annotation.amount;
+                report.active[index] |= !annotation.amount.is_zero();
+            }
+            continue;
+        }
         let mut sign = None;
         for posting in transaction
             .postings
@@ -112,13 +123,13 @@ pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
             };
             let activity = role(posting).ok_or_else(|| {
                 unresolved(format!(
-                    "unmapped account `{}`; add its role to [CASHFLOW]",
+                    "unmapped account `{}`; add its role to [CASHFLOW] or supply a complete ; cashflow: SECTION AMOUNT breakdown",
                     posting.account
                 ))
             })?;
             let positive = posting.amount > Decimal::ZERO;
             if sign.is_some_and(|previous| previous != positive) {
-                return Err(unresolved("opposing noncash posting signs; automatic classification is unsafe and explicit overrides are not supported yet".into()));
+                return Err(unresolved("opposing noncash posting signs; supply a complete ; cashflow: SECTION AMOUNT breakdown".into()));
             }
             sign = Some(positive);
             let index = CF_ACTIVITIES
@@ -378,6 +389,28 @@ mod tests {
         );
         let columns = cf_breakdown(&journal, DateRange::default(), PeriodBreakdown::Month).unwrap();
         assert_eq!(columns.last().unwrap().1.amounts, report.amounts);
+    }
+
+    #[test]
+    fn cash_flow_overrides_can_resolve_zero_net_movements() {
+        let mut journal = cash_journal(
+            "2024-01-02 Reallocate\n  Assets/Bank -10\n  Assets/Bank/Checking 10\n  Assets/BankOther 5\n  Liabilities/Loan -5\n",
+        );
+        journal.transactions[0].cashflow = ["operating=-5", "financing=5"]
+            .into_iter()
+            .map(|value| value.parse().unwrap())
+            .collect();
+        validate_journal(&journal).unwrap();
+        let report = cf(&journal, DateRange::default()).unwrap();
+        assert_eq!(
+            report.amounts,
+            [
+                Decimal::from(-5),
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::from(5)
+            ]
+        );
     }
 
     #[test]

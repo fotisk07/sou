@@ -115,6 +115,7 @@ pub struct Transaction {
     pub date: Date,
     pub description: String,
     pub postings: Vec<Posting>,
+    pub cashflow: Vec<CashFlowOverride>,
 }
 impl Transaction {
     pub fn new(date: Date, description: String, postings: Vec<Posting>) -> Self {
@@ -122,6 +123,7 @@ impl Transaction {
             date,
             description,
             postings,
+            cashflow: Vec::new(),
         }
     }
 }
@@ -222,6 +224,34 @@ impl std::str::FromStr for CashFlowRole {
                 "unknown cash-flow role `{value}`; expected cash, opening, operating, savings, investing, or financing"
             )),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CashFlowOverride {
+    pub role: CashFlowRole,
+    pub amount: Decimal,
+}
+
+impl std::str::FromStr for CashFlowOverride {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (role, amount) = value.split_once('=').ok_or("expected SECTION=AMOUNT")?;
+        let role: CashFlowRole = role.trim().parse()?;
+        if matches!(role, CashFlowRole::Cash | CashFlowRole::Opening) {
+            return Err(
+                "cash-flow overrides require operating, savings, investing, or financing".into(),
+            );
+        }
+        let amount: Decimal = amount
+            .trim()
+            .parse()
+            .map_err(|_| "invalid cash-flow amount")?;
+        if amount.normalize().scale() > 2 {
+            return Err("cash-flow amounts require at most two decimal places".into());
+        }
+        Ok(Self { role, amount })
     }
 }
 

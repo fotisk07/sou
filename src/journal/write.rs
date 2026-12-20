@@ -27,6 +27,12 @@ fn format_transaction(transaction: &Transaction, text: &mut String) {
         transaction.date, transaction.description,
     ));
 
+    for annotation in &transaction.cashflow {
+        text.push_str(&format!(
+            "  ; cashflow: {} {:.2}\n",
+            annotation.role, annotation.amount
+        ));
+    }
     for posting in &transaction.postings {
         text.push_str(&format!("  {}  {:.2}\n", posting.account, posting.amount,));
     }

@@ -229,15 +229,33 @@ fn parse_transactions(
             .map_err(|_| ParseError::at(line_number, format!("invalid date `{date_str}`")))?;
 
         let mut postings: Vec<Posting> = vec![];
+        let mut cashflow = Vec::new();
 
         while lines.peek().is_some_and(|(_, line)| line.starts_with(' ')) {
             let (index, posting_line) = lines.next().unwrap(); // Safe: peek found a posting.
-            postings.push(parse_posting(posting_line, section_line + index)?);
+            if let Some(value) = posting_line.trim().strip_prefix("; cashflow:") {
+                let parts: Vec<_> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    return Err(ParseError::at(
+                        section_line + index,
+                        "expected ; cashflow: SECTION AMOUNT",
+                    ));
+                }
+                cashflow.push(
+                    parts
+                        .join("=")
+                        .parse()
+                        .map_err(|error: String| ParseError::at(section_line + index, error))?,
+                );
+            } else {
+                postings.push(parse_posting(posting_line, section_line + index)?);
+            }
         }
         transactions.push(Transaction {
             date,
             description: description.to_string(),
             postings,
+            cashflow,
         });
     }
     Ok(transactions)

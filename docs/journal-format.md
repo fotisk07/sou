@@ -6,7 +6,7 @@ For everyday commands, see the [usage guide](usage.md). For an introduction to S
 
 ## Complete example
 
-This example can be saved as `journal.sou` and validated with `sou check`. Explanations follow the example rather than appearing as inline comments: the journal format does not support comments.
+This example can be saved as `journal.sou` and validated with `sou check`. Explanations follow the example rather than appearing as inline comments: the journal format does not support general comments (`; cashflow:` is structured metadata).
 
 ```text
 [JOURNAL]
@@ -227,11 +227,33 @@ After excluding opening transactions:
 - Transactions without nonzero postings to configured cash accounts are ignored.
 - Transfers entirely within cash produce no activity.
 - If all nonzero noncash postings have mapped activity roles and share the same sign, their negated amounts are assigned to those roles. This handles ordinary receipts, savings/investment transfers, borrowing, and principal-plus-interest splits.
-- Unmapped accounts or opposing signs among noncash postings block the report. Errors identify the transaction and explain the problem. This includes unresolved transactions with zero net cash movement. Zero-value postings do not cause classification failures.
+- Without an explicit override, unmapped accounts or opposing signs among noncash postings block the report. Errors identify the transaction and explain how to supply a breakdown. This includes unresolved transactions with zero net cash movement. Zero-value postings do not cause classification failures.
 
 Mixed-sign transactions may include noncash funding, so Sou does not infer gross cash receipts/payments from them. For example, a property bought with 50,000 cash and a 200,000 mortgage paid directly to the seller must not be reported as 250,000 of investing outflow and 200,000 of cash borrowing.
 
-Explicit overrides are not supported yet, so mixed-sign transactions currently prevent reporting for periods containing them. They remain valid journal entries: classification is only required by `sou cf`, not by posting commands, `sou check`, or other reports.
+### Explicit overrides
+
+An override replaces the **whole transaction's** automatic classification:
+
+```text
+2026-04-15 House purchase
+  ; cashflow: investing -50000.00
+  Assets/Property  250000.00
+  Assets/Cash  -50000.00
+  Liabilities/Loans/Mortgage  -200000.00
+```
+
+Use one indented `; cashflow: SECTION AMOUNT` line per allocation, anywhere among the transaction's postings. Only `operating`, `savings`, `investing`, and `financing` are allowed. Amounts must have at most two decimal places and total the actual change in configured cash accounts, even when it is zero. Overrides require a configured cash mapping, but their activity roles need not have account mappings. Unknown sections, malformed amounts, and inconsistent totals fail validation for all commands.
+
+Overrides never alter postings or balances. Journal-writing commands preserve them, normalizing placement before postings. Opening transactions remain excluded even if annotated; transactions without nonzero cash postings remain ignored. Recurring templates do not support overrides.
+
+`post` and `split` accept repeatable `--cashflow SECTION=AMOUNT` flags:
+
+```sh
+sou split "House purchase" Assets/Property 250000 Assets/Cash -50000 Liabilities/Loans/Mortgage -200000 --cashflow investing=-50000
+```
+
+For multiple activities, repeat the flag: `--cashflow operating=-10 --cashflow financing=-100`. Omitting it leaves the normal posting workflow unchanged. Unannotated ambiguous entries remain valid journal entries; classification is only required by `sou cf`.
 
 ## Recurring templates
 
@@ -270,6 +292,6 @@ See the [recurring-postings workflow](usage.md#recurring-postings) for commands 
 
 Validation checks structural and accounting constraints, including known accounts, dates within the journal year, precision, and balanced transactions. It does not prove that the amounts, categories, or completeness of your records are correct.
 
-Commands that write the journal serialize the whole file in Sou's standard format. Custom spacing may be normalized. There is no supported comment syntax, so keep explanatory notes outside the journal or in transaction descriptions.
+Commands that write the journal serialize the whole file in Sou's standard format. Custom spacing may be normalized. Only structured `; cashflow:` metadata is supported, not general comments. Keep other explanatory notes outside the journal or in transaction descriptions.
 
 Run `sou sort` if you want transactions ordered by date after editing.

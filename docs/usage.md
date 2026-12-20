@@ -44,7 +44,7 @@ It uses the same period shortcuts and export formats as `pnl`, defaults to the c
 
 The report shows **Net change in cash**, not opening/closing balances. Transactions touching configured `opening` accounts are excluded entirely, so the total excludes initialization and may differ from the cash-balance change. Keep opening entries separate from ordinary activity. Transfers inside cash and transactions with no cash postings do not inflate activity.
 
-Unmapped cash movements and mixed-sign noncash postings block the report, even when net cash movement is zero. Add missing account mappings to resolve unmapped movements. Mixed-sign transactions are currently unsupported: explicit overrides are deferred. Posting commands, recurring templates, and other reports are unchanged.
+Unmapped cash movements and mixed-sign noncash postings block the report unless explicitly overridden, even when net cash movement is zero. Add missing mappings or supply a complete breakdown with repeatable `--cashflow SECTION=AMOUNT` flags on `post`/`split` (for example, `--cashflow operating=-10 --cashflow financing=-100`). Existing transactions can use indented `; cashflow: SECTION AMOUNT` lines. The breakdown replaces automatic classification and must total the actual cash movement. See [override syntax](journal-format.md#explicit-overrides). Recurring templates do not support overrides.
 
 ## Reporting periods
 

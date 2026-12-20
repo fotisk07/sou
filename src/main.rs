@@ -280,6 +280,7 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
             from_account,
             to_account,
             description,
+            cashflow,
             date,
         } => {
             let date = dates::parse_date(journal.metadata.year, &date)?;
@@ -294,17 +295,20 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
                 },
             ];
 
-            let transaction = Transaction::new(date, description.join(" "), postings);
+            let mut transaction = Transaction::new(date, description.join(" "), postings);
+            transaction.cashflow = cashflow;
             save_transaction(cli.journal_path, journal, transaction)
         }
         Commands::Split {
             description,
             postings,
+            cashflow,
             date,
         } => {
             let date = dates::parse_date(journal.metadata.year, &date)?;
             let postings = parse_split_postings(postings)?;
-            let transaction = Transaction::new(date, description, postings);
+            let mut transaction = Transaction::new(date, description, postings);
+            transaction.cashflow = cashflow;
             save_transaction(cli.journal_path, journal, transaction)
         }
     }
