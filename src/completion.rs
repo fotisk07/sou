@@ -2,23 +2,15 @@ use crate::{journal::load_journal, models::Account};
 use clap_complete::CompletionCandidate;
 use std::ffi::{OsStr, OsString};
 
-pub fn accounts(current: &OsStr) -> Vec<CompletionCandidate> {
-    posting_accounts(current)
-}
-
 pub fn posting_accounts(current: &OsStr) -> Vec<CompletionCandidate> {
-    complete_accounts(current, false, true)
+    complete_accounts(current, false)
 }
 
 pub fn account_parents(current: &OsStr) -> Vec<CompletionCandidate> {
-    complete_accounts(current, true, false)
+    complete_accounts(current, true)
 }
 
-fn complete_accounts(
-    current: &OsStr,
-    adding: bool,
-    include_aliases: bool,
-) -> Vec<CompletionCandidate> {
+fn complete_accounts(current: &OsStr, adding: bool) -> Vec<CompletionCandidate> {
     let Some(prefix) = current.to_str() else {
         return Vec::new();
     };
@@ -39,7 +31,7 @@ fn complete_accounts(
         let aliases = journal
             .aliases
             .iter()
-            .filter(|alias| include_aliases && alias.name.starts_with(partial))
+            .filter(|alias| !adding && alias.name.starts_with(partial))
             .map(|alias| CompletionCandidate::new(&alias.name));
         return roots.chain(aliases).collect();
     }

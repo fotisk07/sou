@@ -1,4 +1,4 @@
-use super::{Report, ReportRow, RowKind, text::format_report_amount};
+use super::{Report, RowKind, text::format_report_amount};
 use crate::models::JournalMetadata;
 use genpdf::{
     Alignment, Context, Element, Margins, PageDecorator, Position, RenderResult, Size,
@@ -33,51 +33,40 @@ fn amount(value: rust_decimal::Decimal) -> String {
     if value.is_zero() {
         return "–".to_string();
     }
-    let formatted = format_report_amount(value);
-    formatted
-        .strip_prefix('-')
-        .map_or_else(|| formatted.clone(), |s| format!("({s})"))
+    if value.is_sign_negative() {
+        return format!("({})", format_report_amount(value.abs()));
+    }
+    format_report_amount(value)
 }
 
 fn rows(report: &Report) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut section: Option<&ReportRow> = None;
-    for row in &report.rows {
-        if row.depth == 0
-            && let Some(root) = section.take()
-        {
+    for (root, children) in report.sections() {
+        if root.kind != RowKind::Result {
             rows.push(Row {
-                label: format!("Total {}", root.name),
+                label: root.name.to_uppercase(),
                 depth: 0,
-                amounts: root.amounts.iter().copied().map(amount).collect(),
-                kind: Kind::Subtotal,
+                amounts: vec![],
+                kind: Kind::Heading,
             });
         }
-        let heading = row.depth == 0 && row.kind != RowKind::Result;
-        rows.push(Row {
-            label: if heading {
-                row.name.to_uppercase()
+        for row in children.iter().chain([root]) {
+            let kind = match row.kind {
+                RowKind::Result => Kind::Result,
+                RowKind::Subtotal => Kind::Subtotal,
+                _ => Kind::Detail,
+            };
+            let label = if row.depth == 0 && kind == Kind::Subtotal {
+                format!("Total {}", row.name)
             } else {
                 row.name.clone()
-            },
-            depth: row.depth,
-            amounts: if heading {
-                Vec::new()
-            } else {
-                row.amounts.iter().copied().map(amount).collect()
-            },
-            kind: if heading {
-                Kind::Heading
-            } else if row.kind == RowKind::Result {
-                Kind::Result
-            } else if row.kind == RowKind::Subtotal {
-                Kind::Subtotal
-            } else {
-                Kind::Detail
-            },
-        });
-        if heading {
-            section = Some(row);
+            };
+            rows.push(Row {
+                label,
+                depth: row.depth,
+                amounts: row.amounts.iter().copied().map(amount).collect(),
+                kind,
+            });
         }
     }
     rows
@@ -92,16 +81,14 @@ fn width(cache: &FontCache, text: &str, style: Style) -> f64 {
 }
 
 pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<u8>, String> {
-    let regular = FontData::new(
-        include_bytes!("../../assets/fonts/LiberationSerif-Regular.ttf").to_vec(),
-        None,
-    )
-    .map_err(|error| error.to_string())?;
-    let bold = FontData::new(
-        include_bytes!("../../assets/fonts/LiberationSerif-Bold.ttf").to_vec(),
-        None,
-    )
-    .map_err(|error| error.to_string())?;
+    let font =
+        |bytes: &[u8]| FontData::new(bytes.to_vec(), None).map_err(|error| error.to_string());
+    let regular = font(include_bytes!(
+        "../../assets/fonts/LiberationSerif-Regular.ttf"
+    ))?;
+    let bold = font(include_bytes!(
+        "../../assets/fonts/LiberationSerif-Bold.ttf"
+    ))?;
     let mut document = genpdf::Document::new(FontFamily {
         regular: regular.clone(),
         italic: regular,
@@ -135,28 +122,23 @@ pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<
         }
     }
     let bold = Style::new().with_font_size(FONT_SIZE).bold();
-    let numeric: Vec<f64> = report
+    // All periods share the width of the widest header or formatted value.
+    let numeric = report
         .columns
         .iter()
-        .enumerate()
-        .map(|(index, label)| {
-            rows.iter()
-                .filter_map(|row| row.amounts.get(index))
-                .map(|value| width(cache, value, bold))
-                .fold(width(cache, label, bold), f64::max)
-                + 6.0
-        })
-        .collect();
-    // Comparable periods get equal-width columns, even when some are all zero.
-    let numeric = vec![numeric.iter().copied().fold(0.0, f64::max); numeric.len()];
-    let numbers: f64 = numeric.iter().sum();
+        .chain(rows.iter().flat_map(|row| &row.amounts))
+        .map(|value| width(cache, value, bold) + 6.0)
+        .fold(0.0, f64::max);
+    let numbers = numeric * report.columns.len() as f64;
     // Choose the smallest standard sheet that leaves readable space for accounts.
     let (paper_width, paper_height) = [(210.0, 297.0), (297.0, 210.0), (420.0, 297.0)]
         .into_iter()
         .find(|(w, _)| w - 2.0 * MARGIN - numbers >= 65.0)
         .ok_or("report is too wide for PDF; select fewer periods or use XLSX")?;
-    let mut widths = vec![paper_width - 2.0 * MARGIN - numbers];
-    widths.extend(numeric);
+    let widths = Widths {
+        account: paper_width - 2.0 * MARGIN - numbers,
+        numeric,
+    };
     document.set_paper_size(Size::new(paper_width, paper_height));
     document.set_page_decorator(StatementPage {
         page: 0,
@@ -166,7 +148,7 @@ pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<
         period: report.period.clone(),
         currency: metadata.currency.clone(),
         columns: report.columns.clone(),
-        widths: widths.clone(),
+        widths,
     });
     document.push(StatementTable {
         rows,
@@ -180,6 +162,31 @@ pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<
     Ok(bytes)
 }
 
+#[derive(Clone, Copy)]
+struct Widths {
+    account: f64,
+    numeric: f64,
+}
+
+impl Widths {
+    fn print_columns(
+        self,
+        area: &Area,
+        cache: &FontCache,
+        y: f64,
+        style: Style,
+        values: &[String],
+    ) -> Result<(), Error> {
+        let mut x = self.account;
+        for value in values {
+            x += self.numeric;
+            let pos = Position::new(x - width(cache, value, style), y);
+            area.print_str(cache, pos, style, value)?;
+        }
+        Ok(())
+    }
+}
+
 struct StatementPage {
     page: usize,
     title: &'static str,
@@ -188,7 +195,7 @@ struct StatementPage {
     period: String,
     currency: String,
     columns: Vec<String>,
-    widths: Vec<f64>,
+    widths: Widths,
 }
 
 impl PageDecorator for StatementPage {
@@ -206,50 +213,24 @@ impl PageDecorator for StatementPage {
             .with_font_size(8)
             .with_color(Color::Greyscale(100));
         rule(&area, height - 8.0, page_width);
-        area.print_str(
-            &context.font_cache,
-            Position::new(0, height - 5.0),
-            footer,
-            self.title,
-        )?;
+        let cache = &context.font_cache;
+        let baseline = height - 5.0;
+        area.print_str(cache, Position::new(0, baseline), footer, self.title)?;
         let page = format!("Page {}", self.page);
-        area.print_str(
-            &context.font_cache,
-            Position::new(
-                page_width - width(&context.font_cache, &page, footer),
-                height - 5.0,
-            ),
-            footer,
-            page,
-        )?;
+        let right = page_width - width(cache, &page, footer);
+        area.print_str(cache, Position::new(right, baseline), footer, page)?;
         area.set_height((height - 14.0).into());
         let mut header = LinearLayout::vertical();
-        header.push(
-            Paragraph::new(self.name.to_uppercase())
-                .aligned(Alignment::Center)
-                .styled(Style::new().bold().with_font_size(10).with_color(INK)),
-        );
+        let normal = Style::new().with_font_size(FONT_SIZE).with_color(INK);
+        let centered = |text: &str| Paragraph::new(text).aligned(Alignment::Center);
+        header.push(centered(&self.name.to_uppercase()).styled(normal.bold()));
         if let Some(author) = &self.author {
-            header.push(
-                Paragraph::new(author).aligned(Alignment::Center).styled(
-                    Style::new()
-                        .with_font_size(10)
-                        .with_color(Color::Greyscale(95)),
-                ),
-            );
+            header.push(centered(author).styled(normal.with_color(Color::Greyscale(95))));
         }
         header.push(Break::new(0.5));
-        header.push(
-            Paragraph::new(self.title)
-                .aligned(Alignment::Center)
-                .styled(Style::new().with_font_size(24).with_color(INK)),
-        );
+        header.push(centered(self.title).styled(normal.with_font_size(24)));
         header.push(Break::new(0.2));
-        header.push(
-            Paragraph::new(&self.period)
-                .aligned(Alignment::Center)
-                .styled(Style::new().with_font_size(10).with_color(INK)),
-        );
+        header.push(centered(&self.period).styled(normal));
         header.push(Break::new(0.5));
         header.push(
             Paragraph::new(format!("Amounts in {}", self.currency))
@@ -266,26 +247,9 @@ impl PageDecorator for StatementPage {
         }
         area.add_offset(Position::new(0, rendered.size.height));
         rule(&area, 0.0, page_width);
-        let header_style = Style::new()
-            .with_font_size(FONT_SIZE)
-            .bold()
-            .with_color(INK);
-        area.print_str(
-            &context.font_cache,
-            Position::new(0, 2),
-            header_style,
-            "Account",
-        )?;
-        let mut x = self.widths[0];
-        for (index, label) in self.columns.iter().enumerate() {
-            x += self.widths[index + 1];
-            area.print_str(
-                &context.font_cache,
-                Position::new(x - width(&context.font_cache, label, header_style), 2),
-                header_style,
-                label,
-            )?;
-        }
+        area.print_str(cache, Position::new(0, 2), normal.bold(), "Account")?;
+        self.widths
+            .print_columns(&area, cache, 2.0, normal.bold(), &self.columns)?;
         rule(&area, 9.0, page_width);
         area.add_offset(Position::new(0, 10));
         Ok(area)
@@ -301,7 +265,7 @@ fn rule(area: &Area<'_>, y: f64, width: f64) {
 
 struct StatementTable {
     rows: Vec<Row>,
-    widths: Vec<f64>,
+    widths: Widths,
     next: usize,
 }
 
@@ -312,8 +276,8 @@ impl StatementTable {
         if row.kind != Kind::Detail {
             style = style.bold();
         }
-        let indent = (row.depth as f64 * 4.0).min(self.widths[0] / 3.0);
-        let available = self.widths[0] - indent - 5.0;
+        let indent = (row.depth as f64 * 4.0).min(self.widths.account / 3.0);
+        let available = self.widths.account - indent - 5.0;
         let mut lines = Vec::new();
         let mut line = String::new();
         // Character wrapping also handles long unbroken account names.
@@ -381,16 +345,8 @@ impl Element for StatementTable {
                     label,
                 )?;
             }
-            let mut x = self.widths[0];
-            for (index, value) in row.amounts.iter().enumerate() {
-                x += self.widths[index + 1];
-                area.print_str(
-                    &context.font_cache,
-                    Position::new(x - width(&context.font_cache, value, style), top),
-                    style,
-                    value,
-                )?;
-            }
+            self.widths
+                .print_columns(&area, &context.font_cache, top, style, &row.amounts)?;
             y += height;
             if row.kind == Kind::Result {
                 rule(&area, y - 0.8, page_width);

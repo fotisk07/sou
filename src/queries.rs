@@ -1,5 +1,5 @@
 use crate::dates::{DateRange, PeriodBreakdown};
-use crate::models::{Account, CashFlowRole, Journal, Transaction};
+use crate::models::{Account, CashFlowRole, Journal, Posting, account_in_subtree};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -22,37 +22,35 @@ pub struct LedgerReport {
 pub fn ledger(journal: &Journal, path: &str, range: DateRange) -> Option<LedgerReport> {
     journal.accounts.find_account(path)?;
 
-    let child_prefix = format!("{path}/");
-    let matches_account = |account: &str| account == path || account.starts_with(&child_prefix);
-    let opening = journal
-        .transactions
-        .iter()
-        .filter(|transaction| range.before_start(transaction.date))
-        .flat_map(|transaction| &transaction.postings)
-        .filter(|posting| matches_account(&posting.account))
-        .map(|posting| posting.amount)
-        .sum();
-    let mut transactions: Vec<&Transaction> = range.transactions(journal).collect();
-
-    transactions.sort_by_key(|transaction| transaction.date);
-
+    let mut opening = Decimal::ZERO;
     let mut entries = Vec::new();
-    let mut balance = opening;
-
-    for transaction in transactions {
+    for transaction in &journal.transactions {
+        let date = transaction.date;
+        if range.to.is_some_and(|end| date > end) {
+            continue;
+        }
         for posting in &transaction.postings {
-            if matches_account(&posting.account) {
-                balance += posting.amount;
-
+            if !account_in_subtree(&posting.account, path) {
+                continue;
+            }
+            if range.before_start(date) {
+                opening += posting.amount;
+            } else {
                 entries.push(LedgerEntry {
-                    date: transaction.date,
+                    date,
                     account: posting.account.clone(),
                     description: transaction.description.clone(),
                     amount: posting.amount,
-                    balance,
+                    balance: Decimal::ZERO,
                 });
             }
         }
+    }
+    entries.sort_by_key(|entry| entry.date);
+    let mut balance = opening;
+    for entry in &mut entries {
+        balance += entry.amount;
+        entry.balance = balance;
     }
 
     Some(LedgerReport {
@@ -75,6 +73,17 @@ pub struct CfReport {
     pub active: [bool; 4],
 }
 
+impl CfReport {
+    fn record(&mut self, activity: CashFlowRole, amount: Decimal) {
+        let index = CF_ACTIVITIES
+            .iter()
+            .position(|(role, _)| *role == activity)
+            .expect("only cash-flow activities are recorded");
+        self.amounts[index] += amount;
+        self.active[index] |= !amount.is_zero();
+    }
+}
+
 /// Summarize cash activity, excluding whole opening-balance transactions.
 pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
     if !journal.has_cash_mapping() {
@@ -86,13 +95,12 @@ pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
         active: [false; 4],
     };
     for transaction in range.transactions(journal) {
-        let role = |posting: &crate::models::Posting| journal.cashflow_role(&posting.account);
-        if transaction
-            .postings
+        let role = |p: &Posting| journal.cashflow_role(&p.account);
+        let postings = &transaction.postings;
+        if postings
             .iter()
             .any(|p| role(p) == Some(CashFlowRole::Opening))
-            || !transaction
-                .postings
+            || !postings
                 .iter()
                 .any(|p| !p.amount.is_zero() && role(p) == Some(CashFlowRole::Cash))
         {
@@ -100,28 +108,23 @@ pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
         }
         if !transaction.cashflow.is_empty() {
             for annotation in &transaction.cashflow {
-                let index = CF_ACTIVITIES
-                    .iter()
-                    .position(|(role, _)| *role == annotation.role)
-                    .expect("validated override uses an activity role");
-                report.amounts[index] += annotation.amount;
-                report.active[index] |= !annotation.amount.is_zero();
+                report.record(annotation.role, annotation.amount);
             }
             continue;
         }
         let mut sign = None;
-        for posting in transaction
-            .postings
-            .iter()
-            .filter(|p| !p.amount.is_zero() && role(p) != Some(CashFlowRole::Cash))
-        {
+        for posting in postings {
+            let activity = role(posting);
+            if posting.amount.is_zero() || activity == Some(CashFlowRole::Cash) {
+                continue;
+            }
             let unresolved = |reason: String| {
                 format!(
                     "cannot classify {} {}: {reason}",
                     transaction.date, transaction.description
                 )
             };
-            let activity = role(posting).ok_or_else(|| {
+            let activity = activity.ok_or_else(|| {
                 unresolved(format!(
                     "unmapped account `{}`; add its role to [CASHFLOW] or supply a complete ; cashflow: SECTION AMOUNT breakdown",
                     posting.account
@@ -132,12 +135,7 @@ pub fn cf(journal: &Journal, range: DateRange) -> Result<CfReport, String> {
                 return Err(unresolved("opposing noncash posting signs; supply a complete ; cashflow: SECTION AMOUNT breakdown".into()));
             }
             sign = Some(positive);
-            let index = CF_ACTIVITIES
-                .iter()
-                .position(|(role, _)| *role == activity)
-                .expect("noncash, non-opening role is an activity");
-            report.amounts[index] -= posting.amount;
-            report.active[index] = true;
+            report.record(activity, -posting.amount);
         }
     }
     Ok(report)
@@ -165,15 +163,19 @@ pub struct AccountBalanceRow {
     pub direct: Decimal,
 }
 
-pub struct PnlReport {
+pub struct AccountReport {
+    pub statement: Statement,
     pub range: DateRange,
     pub rows: Vec<AccountBalanceRow>,
     pub net_result: Decimal,
 }
 
+pub type PnlReport = AccountReport;
+pub type BsReport = AccountReport;
+
 /// Summarize income and expenses within an inclusive date range without journal mutation.
 pub fn pnl(journal: &Journal, range: DateRange) -> PnlReport {
-    pnl_report(journal, range, false)
+    account_report(journal, range, Statement::Pnl, false)
 }
 
 /// Keep an identical account tree in every column, including accounts whose
@@ -183,42 +185,13 @@ pub fn pnl_breakdown(
     range: DateRange,
     breakdown: PeriodBreakdown,
 ) -> Result<Vec<(String, PnlReport)>, String> {
-    let mut columns: Vec<_> = breakdown
+    let columns: Vec<_> = breakdown
         .periods(range, journal.metadata.year)?
         .into_iter()
-        .map(|(label, period)| (label, pnl_report(journal, period, true)))
+        .chain([("Total".into(), range)])
+        .map(|(label, period)| (label, account_report(journal, period, Statement::Pnl, true)))
         .collect();
-    columns.push(("Total".to_string(), pnl_report(journal, range, true)));
     Ok(columns)
-}
-
-fn pnl_report(journal: &Journal, range: DateRange, keep_zero: bool) -> PnlReport {
-    let balances = collect_balances(journal, range);
-
-    let mut rows = Vec::new();
-    let mut net_result = Decimal::ZERO;
-    for root in ["Income", "Expenses"] {
-        let account = journal
-            .accounts
-            .find_account(root)
-            .expect("built-in root account");
-        let (total, mut section) = account_balances(account, root, 0, &balances, keep_zero);
-        // Both income credits and expense debits reduce the raw accounting result.
-        net_result -= total;
-        if root == "Income" {
-            for row in &mut section {
-                row.amount = -row.amount;
-                row.direct = -row.direct;
-            }
-        }
-        rows.extend(section);
-    }
-
-    PnlReport {
-        range,
-        rows,
-        net_result,
-    }
 }
 
 fn account_balances(
@@ -228,7 +201,8 @@ fn account_balances(
     balances: &HashMap<&str, Decimal>,
     keep_zero: bool,
 ) -> (Decimal, Vec<AccountBalanceRow>) {
-    let mut total = balances.get(path).copied().unwrap_or(Decimal::ZERO);
+    let direct = balances.get(path).copied().unwrap_or_default();
+    let mut total = direct;
     let mut descendants = Vec::new();
     for child in &account.children {
         let child_path = format!("{path}/{}", child.name);
@@ -246,21 +220,23 @@ fn account_balances(
             account: account.name.clone(),
             depth,
             amount: total,
-            direct: balances.get(path).copied().unwrap_or(Decimal::ZERO),
+            direct,
         });
     }
     rows.extend(descendants);
+    // Roll up raw balances, but display credit-normal sections as positive.
+    if matches!(path, "Income" | "Liabilities" | "Equity") {
+        for row in &mut rows {
+            row.amount = -row.amount;
+            row.direct = -row.direct;
+        }
+    }
     (total, rows)
-}
-
-pub struct BsReport {
-    pub range: DateRange,
-    pub rows: Vec<AccountBalanceRow>,
 }
 
 /// Summarize balances through the range's upper bound, including accumulated result in equity.
 pub fn bs(journal: &Journal, range: DateRange) -> BsReport {
-    bs_report(journal, range, false)
+    account_report(journal, range, Statement::Bs, false)
 }
 
 /// Cumulative snapshots at each period end, with identical account trees.
@@ -277,62 +253,72 @@ pub fn bs_breakdown(
             let cutoff = period.to.expect("periods have an end date");
             Ok((
                 cutoff.strftime("%d %b %Y").to_string(),
-                bs_report(journal, period, true),
+                account_report(journal, period, Statement::Bs, true),
             ))
         })
         .collect()
 }
 
-fn bs_report(journal: &Journal, range: DateRange, keep_zero: bool) -> BsReport {
-    // A balance sheet never has a lower bound, even if a caller supplies one.
-    let range = DateRange {
-        from: None,
-        to: range.to,
-    };
-    let mut balances = collect_balances(journal, range);
+#[derive(Clone, Copy, PartialEq)]
+pub enum Statement {
+    Pnl,
+    Bs,
+}
 
-    // Use the same unbounded-start selection: equity needs accumulated, not period profit.
-    let net_result = pnl(journal, range).net_result;
-    // Include the calculated result in equity's total without changing the journal.
-    *balances.entry("Equity").or_insert(Decimal::ZERO) -= net_result;
-
+fn account_report(
+    journal: &Journal,
+    mut range: DateRange,
+    statement: Statement,
+    keep_zero: bool,
+) -> AccountReport {
+    // Balance sheets include all activity through the cutoff, including prior profit.
+    if statement == Statement::Bs {
+        range.from = None;
+    }
+    let mut balances = HashMap::new();
+    for posting in range.transactions(journal).flat_map(|t| &t.postings) {
+        *balances
+            .entry(posting.account.as_str())
+            .or_insert(Decimal::ZERO) += posting.amount;
+    }
     let mut rows = Vec::new();
-    for root in ["Assets", "Liabilities", "Equity"] {
+    let mut net_result = Decimal::ZERO;
+    // Calculate profit once, using the same balances and roll-up order for both statements.
+    for root in ["Income", "Expenses"] {
         let account = journal
             .accounts
             .find_account(root)
             .expect("built-in root account");
-        let (_, mut section) = account_balances(account, root, 0, &balances, keep_zero);
-        if root != "Assets" {
-            for row in &mut section {
-                row.amount = -row.amount;
-                row.direct = -row.direct;
-            }
+        let (total, section) = account_balances(account, root, 0, &balances, keep_zero);
+        net_result -= total;
+        if statement == Statement::Pnl {
+            rows.extend(section);
         }
-        rows.extend(section);
-        if root == "Equity" && (keep_zero || !net_result.is_zero()) {
+    }
+    if statement == Statement::Bs {
+        *balances.entry("Equity").or_default() -= net_result;
+        for root in ["Assets", "Liabilities", "Equity"] {
+            let account = journal
+                .accounts
+                .find_account(root)
+                .expect("built-in root account");
+            rows.extend(account_balances(account, root, 0, &balances, keep_zero).1);
+        }
+        if keep_zero || !net_result.is_zero() {
             rows.push(AccountBalanceRow {
-                account: "Net Result".to_string(),
+                account: "Net Result".into(),
                 depth: 1,
                 amount: net_result,
                 direct: net_result,
             });
         }
     }
-
-    BsReport { range, rows }
-}
-
-fn collect_balances(journal: &Journal, range: DateRange) -> HashMap<&str, Decimal> {
-    let mut balances = HashMap::new();
-    for transaction in range.transactions(journal) {
-        for posting in &transaction.postings {
-            *balances
-                .entry(posting.account.as_str())
-                .or_insert(Decimal::ZERO) += posting.amount;
-        }
+    AccountReport {
+        statement,
+        range,
+        rows,
+        net_result,
     }
-    balances
 }
 
 #[cfg(test)]

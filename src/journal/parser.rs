@@ -1,430 +1,281 @@
 use crate::models::{
-    Account, AccountAlias, Accounts, CashFlowMapping, Journal, JournalMetadata, OptionalSections,
-    Posting, RecurringTransaction, Transaction,
+    Account, AccountAlias, Accounts, CashFlowMapping, CashFlowOverride, Journal, JournalMetadata,
+    OptionalSections, Posting, RecurringTransaction, Transaction,
 };
-use jiff::civil::Date;
-use rust_decimal::Decimal;
-use std::{collections::HashSet, str::FromStr};
+use crate::validation::{valid_label, validate_currency};
+use std::{collections::HashSet, fmt::Display};
 
-#[derive(Debug)]
-pub struct ParseError {
-    pub line: Option<usize>,
-    pub message: String,
+// A borrowed slice carries its original line number through section and line splits.
+#[derive(Clone, Copy, Default)]
+struct Source<'a> {
+    text: &'a str,
+    line: usize,
 }
 
-impl ParseError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            line: None,
-            message: message.into(),
-        }
+impl<'a> Source<'a> {
+    fn error(self, message: impl Display) -> String {
+        format!("parse error (line {}): {message}", self.line)
     }
 
-    fn at(line: usize, message: impl Into<String>) -> Self {
-        Self {
-            line: Some(line),
-            message: message.into(),
+    fn split(self, header: &str) -> (Self, Option<Self>) {
+        let Some((before, after)) = self.text.split_once(header) else {
+            return (self, None);
+        };
+        let line = self.line + before.bytes().filter(|&b| b == b'\n').count();
+        (
+            Self {
+                text: before,
+                ..self
+            },
+            Some(Self { text: after, line }),
+        )
+    }
+
+    fn required(self, header: &str) -> Result<(Self, Self), String> {
+        let (before, after) = self.split(header);
+        let after = after.ok_or_else(|| format!("parse error: missing {header} section"))?;
+        Ok((before, after))
+    }
+
+    fn lines(self) -> impl Iterator<Item = Self> {
+        self.text
+            .lines()
+            .enumerate()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(move |(offset, text)| Self {
+                text,
+                line: self.line + offset,
+            })
+    }
+
+    fn pair(self, delimiter: char, expected: &str) -> Result<(&'a str, &'a str), String> {
+        self.text
+            .split_once(delimiter)
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .ok_or_else(|| self.error(format!("expected {expected}")))
+    }
+
+    fn posting(self) -> Result<Posting, String> {
+        let mut parts = self.text.split_whitespace();
+        let account = parts
+            .next()
+            .ok_or_else(|| self.error("missing posting account"))?;
+        let amount = parts
+            .next()
+            .ok_or_else(|| self.error("missing posting amount"))?;
+        if parts.next().is_some() {
+            return Err(self.error("unexpected text after posting amount"));
         }
+        Ok(Posting {
+            account: account.into(),
+            amount: amount
+                .parse()
+                .map_err(|_| self.error(format!("invalid amount `{amount}`")))?,
+        })
     }
 }
 
-pub fn parse_journal(journal_text: &str) -> Result<Journal, ParseError> {
-    let (before_accounts, sections_text) = journal_text
-        .split_once("[ACCOUNTS]")
-        .ok_or_else(|| ParseError::new("missing [ACCOUNTS] section"))?;
-    let (before_journal, metadata_text) = before_accounts
-        .split_once("[JOURNAL]")
-        .ok_or_else(|| ParseError::new("missing [JOURNAL] section"))?;
-    let (before_transactions, transactions_text) = sections_text
-        .split_once("[TRANSACTIONS]")
-        .ok_or_else(|| ParseError::new("missing [TRANSACTIONS] section"))?;
-
-    let metadata_line = before_journal.bytes().filter(|&byte| byte == b'\n').count() + 1;
-    let accounts_line = before_accounts
-        .bytes()
-        .filter(|&byte| byte == b'\n')
-        .count()
-        + 1;
-    let transactions_line = accounts_line
-        + before_transactions
-            .bytes()
-            .filter(|&byte| byte == b'\n')
-            .count();
-    let recurring = before_transactions.split_once("[RECURRING]");
-    let (before_recurring, recurring_text) = recurring.unwrap_or((before_transactions, ""));
-    let cashflow = before_recurring.split_once("[CASHFLOW]");
-    let (account_sections, cashflow_text) = cashflow.unwrap_or((before_recurring, ""));
-    let cashflow_line = accounts_line + account_sections.bytes().filter(|&b| b == b'\n').count();
-    let cashflow_mappings = parse_cashflow(cashflow_text, cashflow_line)?;
-    let (accounts_text, aliases_text) = account_sections
-        .split_once("[ALIASES]")
-        .map_or((account_sections, None), |(accounts, aliases)| {
-            (accounts, Some(aliases))
-        });
-    let accounts = parse_accounts(accounts_text, accounts_line)?;
-    let aliases = if let Some(text) = aliases_text {
-        let line = accounts_line + accounts_text.bytes().filter(|&byte| byte == b'\n').count();
-        parse_aliases(text, line)?
-    } else {
-        Vec::new()
+pub fn parse_journal(text: &str) -> Result<Journal, String> {
+    let (header, body) = Source { text, line: 1 }.required("[ACCOUNTS]")?;
+    let (_, metadata) = header.required("[JOURNAL]")?;
+    let (body, transactions) = body.required("[TRANSACTIONS]")?;
+    let (body, recurring) = body.split("[RECURRING]");
+    let (body, cashflow) = body.split("[CASHFLOW]");
+    let (accounts, aliases) = body.split("[ALIASES]");
+    let sections = OptionalSections {
+        aliases: aliases.is_some(),
+        cashflow: cashflow.is_some(),
+        recurring: recurring.is_some(),
     };
-    let recurring_line = accounts_line + before_recurring.bytes().filter(|&b| b == b'\n').count();
-    let transactions = parse_transactions(transactions_text, transactions_line)?;
-    let recurring_transactions = parse_recurring(recurring_text, recurring_line)?;
-    let metadata = parse_metadata(metadata_text, metadata_line)?;
-
     Ok(Journal {
-        sections: OptionalSections {
-            aliases: aliases_text.is_some(),
-            cashflow: cashflow.is_some(),
-            recurring: recurring.is_some(),
-        },
-        metadata,
-        accounts,
-        aliases,
-        cashflow: cashflow_mappings,
-        transactions,
-        recurring_transactions,
+        sections,
+        cashflow: parse_cashflow(cashflow.unwrap_or_default())?,
+        accounts: parse_accounts(accounts)?,
+        aliases: parse_aliases(aliases.unwrap_or_default())?,
+        transactions: parse_transactions(transactions)?,
+        recurring_transactions: parse_recurring(recurring.unwrap_or_default())?,
+        metadata: parse_metadata(metadata)?,
     })
 }
 
-fn parse_accounts(accounts_text: &str, section_line: usize) -> Result<Accounts, ParseError> {
+fn parse_accounts(section: Source) -> Result<Accounts, String> {
     let mut accounts = Accounts::new();
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack = Vec::new();
     let mut declared = HashSet::new();
-
-    for (index, line) in accounts_text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
+    for line in section.lines() {
+        let indent = line.text.len() - line.text.trim_start().len();
+        if !indent.is_multiple_of(2) || !line.text[..indent].bytes().all(|b| b == b' ') {
+            return Err(line.error("account indentation must use two spaces per level"));
         }
-        let line_number = section_line + index;
-        let indentation = line.len() - line.trim_start().len();
-        if !indentation.is_multiple_of(2)
-            || !line.as_bytes()[..indentation]
-                .iter()
-                .all(|&byte| byte == b' ')
-        {
-            return Err(ParseError::at(
-                line_number,
-                "account indentation must use two spaces per level",
-            ));
-        }
-        let depth = indentation / 2;
-        let name = line.trim().to_string();
-
+        let depth = indent / 2;
         if depth > stack.len() {
-            return Err(ParseError::at(line_number, "account is missing a parent"));
+            return Err(line.error("account is missing a parent"));
         }
+        let name = line.text.trim();
         stack.truncate(depth);
-        stack.push(name.clone());
-        let path = stack.join("/");
-        if !declared.insert(path.clone()) {
-            return Err(ParseError::at(
-                line_number,
-                format!("duplicate account `{path}`"),
-            ));
+        stack.push(name);
+        if !declared.insert(stack.join("/")) {
+            return Err(line.error(format!("duplicate account `{}`", stack.join("/"))));
         }
-
-        if depth == 0 {
-            accounts.root_mut(&name).ok_or_else(|| {
-                ParseError::at(line_number, format!("unknown root account `{name}`"))
-            })?;
-            continue;
-        }
-
-        let root_name = &stack[0];
-        let mut parent = accounts.root_mut(root_name).ok_or_else(|| {
-            ParseError::at(line_number, format!("unknown root account `{root_name}`"))
-        })?;
-
-        for parent_name in &stack[1..depth] {
+        let mut parent = accounts
+            .root_mut(stack[0])
+            .ok_or_else(|| line.error(format!("unknown root account `{name}`")))?;
+        // Indentation always descends through the most recently declared child.
+        for _ in 1..depth {
             parent = parent
                 .children
-                .iter_mut()
-                .find(|account| account.name == *parent_name)
-                .ok_or_else(|| {
-                    ParseError::at(
-                        line_number,
-                        format!("parent account `{parent_name}` not found"),
-                    )
-                })?;
+                .last_mut()
+                .expect("parent depth checked above");
         }
-
-        parent.children.push(Account {
-            name,
-            children: vec![],
-        });
+        if depth > 0 {
+            parent.children.push(Account::new(name));
+        }
     }
     Ok(accounts)
 }
 
-fn parse_cashflow(text: &str, section_line: usize) -> Result<Vec<CashFlowMapping>, ParseError> {
+fn parse_cashflow(section: Source) -> Result<Vec<CashFlowMapping>, String> {
     let mut mappings = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let line_number = section_line + index;
-        let (role, account) = line
-            .split_once('=')
-            .ok_or_else(|| ParseError::at(line_number, "expected ROLE = ACCOUNT in [CASHFLOW]"))?;
-        let role = role
-            .trim()
-            .parse()
-            .map_err(|error: String| ParseError::at(line_number, error))?;
-        let account = account.trim();
+    for line in section.lines() {
+        let (role, account) = line.pair('=', "ROLE = ACCOUNT in [CASHFLOW]")?;
+        let role = role.parse().map_err(|e: String| line.error(e))?;
         if account.is_empty() {
-            return Err(ParseError::at(
-                line_number,
-                "cash-flow mapping needs an account path; omit unused roles instead of leaving them blank",
-            ));
+            return Err(line.error("cash-flow mapping needs an account path; omit unused roles instead of leaving them blank"));
         }
         mappings.push(CashFlowMapping {
             role,
-            account: account.to_string(),
+            account: account.into(),
         });
     }
     Ok(mappings)
 }
 
-fn parse_aliases(text: &str, section_line: usize) -> Result<Vec<AccountAlias>, ParseError> {
-    let mut aliases: Vec<AccountAlias> = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let line_number = section_line + index;
-        let (name, account) = line
-            .split_once('=')
-            .ok_or_else(|| ParseError::at(line_number, "expected ALIAS = ACCOUNT"))?;
-        let (name, account) = (name.trim(), account.trim());
+fn parse_aliases(section: Source) -> Result<Vec<AccountAlias>, String> {
+    let mut aliases = Vec::new();
+    for line in section.lines() {
+        let (name, account) = line.pair('=', "ALIAS = ACCOUNT")?;
         aliases.push(AccountAlias {
-            name: name.to_string(),
-            account: account.to_string(),
+            name: name.into(),
+            account: account.into(),
         });
     }
     Ok(aliases)
 }
 
-fn parse_transactions(
-    transactions_text: &str,
-    section_line: usize,
-) -> Result<Vec<Transaction>, ParseError> {
-    let mut lines = transactions_text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .peekable();
-
-    let mut transactions: Vec<Transaction> = vec![];
-
-    while let Some((index, header)) = lines.next() {
-        let line_number = section_line + index;
-        let (date_str, description) = header
+fn parse_transactions(section: Source) -> Result<Vec<Transaction>, String> {
+    let mut lines = section.lines().peekable();
+    let mut transactions = Vec::new();
+    while let Some(header) = lines.next() {
+        let (date, description) = header
+            .text
             .split_once(char::is_whitespace)
-            .ok_or_else(|| ParseError::at(line_number, "expected DATE DESCRIPTION"))?;
-
-        let date: Date = date_str
+            .ok_or_else(|| header.error("expected DATE DESCRIPTION"))?;
+        let date = date
             .parse()
-            .map_err(|_| ParseError::at(line_number, format!("invalid date `{date_str}`")))?;
-
-        let mut postings: Vec<Posting> = vec![];
-        let mut cashflow = Vec::new();
-
-        while lines.peek().is_some_and(|(_, line)| line.starts_with(' ')) {
-            let (index, posting_line) = lines.next().unwrap(); // Safe: peek found a posting.
-            if let Some(value) = posting_line.trim().strip_prefix("; cashflow:") {
-                let parts: Vec<_> = value.split_whitespace().collect();
-                if parts.len() != 2 {
-                    return Err(ParseError::at(
-                        section_line + index,
-                        "expected ; cashflow: SECTION AMOUNT",
-                    ));
-                }
-                cashflow.push(
-                    parts
-                        .join("=")
-                        .parse()
-                        .map_err(|error: String| ParseError::at(section_line + index, error))?,
-                );
+            .map_err(|_| header.error(format!("invalid date `{date}`")))?;
+        let mut entry = Transaction::new(date, description.into(), Vec::new());
+        while let Some(line) = lines.next_if(|line| line.text.starts_with(' ')) {
+            if let Some(value) = line.text.trim().strip_prefix("; cashflow:") {
+                let mut parts = value.split_whitespace();
+                let (Some(role), Some(amount), None) = (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(line.error("expected ; cashflow: SECTION AMOUNT"));
+                };
+                entry
+                    .cashflow
+                    .push(CashFlowOverride::parse(role, amount).map_err(|e| line.error(e))?);
             } else {
-                postings.push(parse_posting(posting_line, section_line + index)?);
+                entry.postings.push(line.posting()?);
             }
         }
-        transactions.push(Transaction {
-            date,
-            description: description.to_string(),
-            postings,
-            cashflow,
-        });
+        transactions.push(entry);
     }
     Ok(transactions)
 }
 
-fn parse_posting(line: &str, line_number: usize) -> Result<Posting, ParseError> {
-    let mut parts = line.split_whitespace();
-    let account = parts
-        .next()
-        .ok_or_else(|| ParseError::at(line_number, "missing posting account"))?;
-    let amount = parts
-        .next()
-        .ok_or_else(|| ParseError::at(line_number, "missing posting amount"))?;
-    if parts.next().is_some() {
-        return Err(ParseError::at(
-            line_number,
-            "unexpected text after posting amount",
-        ));
-    }
-    let amount = Decimal::from_str(amount)
-        .map_err(|_| ParseError::at(line_number, format!("invalid amount `{amount}`")))?;
-    Ok(Posting {
-        account: account.to_string(),
-        amount,
-    })
-}
-
-fn parse_recurring(
-    text: &str,
-    section_line: usize,
-) -> Result<Vec<RecurringTransaction>, ParseError> {
-    let mut lines = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .peekable();
+fn parse_recurring(section: Source) -> Result<Vec<RecurringTransaction>, String> {
+    let mut lines = section.lines().peekable();
     let mut templates = Vec::new();
-    while let Some((index, header)) = lines.next() {
-        let line_number = section_line + index;
+    while let Some(header) = lines.next() {
+        let expected = || header.error("expected FREQUENCY DATE DESCRIPTION");
         let (frequency, rest) = header
+            .text
             .split_once(char::is_whitespace)
-            .ok_or_else(|| ParseError::at(line_number, "expected FREQUENCY DATE DESCRIPTION"))?;
-        let frequency = frequency
-            .parse()
-            .map_err(|error: String| ParseError::at(line_number, error))?;
+            .ok_or_else(expected)?;
+        let frequency = frequency.parse().map_err(|e: String| header.error(e))?;
         let (start, description) = rest
             .trim_start()
             .split_once(char::is_whitespace)
-            .ok_or_else(|| ParseError::at(line_number, "expected FREQUENCY DATE DESCRIPTION"))?;
-        let start_date = start.parse::<Date>().map_err(|_| {
-            ParseError::at(
-                line_number,
-                format!("invalid recurring start date `{start}`"),
-            )
-        })?;
+            .ok_or_else(expected)?;
+        let start_date = start
+            .parse()
+            .map_err(|_| header.error(format!("invalid recurring start date `{start}`")))?;
         let mut next_date = None;
         let mut postings = Vec::new();
-        while lines.peek().is_some_and(|(_, line)| line.starts_with(' ')) {
-            let (index, line) = lines.next().unwrap();
-            let line_number = section_line + index;
-            if let Some(value) = line.trim().strip_prefix("next:") {
+        while let Some(line) = lines.next_if(|line| line.text.starts_with(' ')) {
+            if let Some(value) = line.text.trim().strip_prefix("next:") {
                 if next_date.is_some() {
-                    return Err(ParseError::at(line_number, "duplicate recurring next date"));
+                    return Err(line.error("duplicate recurring next date"));
                 }
                 next_date = Some(
                     value
                         .trim()
-                        .parse::<Date>()
-                        .map_err(|_| ParseError::at(line_number, "invalid recurring next date"))?,
+                        .parse()
+                        .map_err(|_| line.error("invalid recurring next date"))?,
                 );
             } else {
-                postings.push(parse_posting(line, line_number)?);
+                postings.push(line.posting()?);
             }
         }
         templates.push(RecurringTransaction {
             frequency,
             start_date,
-            next_date: next_date
-                .ok_or_else(|| ParseError::at(line_number, "missing recurring next date"))?,
-            description: description.to_string(),
+            next_date: next_date.ok_or_else(|| header.error("missing recurring next date"))?,
+            description: description.into(),
             postings,
         });
     }
     Ok(templates)
 }
 
-fn parse_metadata(header_text: &str, section_line: usize) -> Result<JournalMetadata, ParseError> {
-    let mut name: Option<String> = None;
-    let mut author: Option<String> = None;
-    let mut year: Option<i32> = None;
-    let mut currency: Option<String> = None;
-    for (index, line) in header_text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
+fn parse_metadata(section: Source) -> Result<JournalMetadata, String> {
+    let (mut name, mut author, mut year, mut currency) = (None, None, None, None);
+    let mut seen = HashSet::new();
+    for line in section.lines() {
+        let (key, value) = line.pair(':', "metadata KEY: VALUE")?;
+        if !seen.insert(key) {
+            return Err(line.error("Duplicate key metadata"));
         }
-        let line_number = section_line + index;
-        let (key, value) = line
-            .split_once(":")
-            .ok_or_else(|| ParseError::at(line_number, "expected metadata KEY: VALUE"))?;
-        let key = key.trim();
-        let value = value.trim();
-
         match key {
-            "name" => {
-                if name.is_some() {
-                    return Err(ParseError::at(line_number, "Duplicate key metadata"));
-                }
-                if value.is_empty() {
-                    return Err(ParseError::at(line_number, "No values"));
-                }
-                name = Some(value.to_string());
+            "name" if value.is_empty() => return Err(line.error("No values")),
+            "name" => name = Some(value.into()),
+            "author" if !valid_label(value) => {
+                return Err(line.error("author must contain no control characters or brackets"));
             }
-            "author" => {
-                if author.is_some() {
-                    return Err(ParseError::at(line_number, "Duplicate key metadata"));
-                }
-                if value
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, '[' | ']'))
-                {
-                    return Err(ParseError::at(
-                        line_number,
-                        "author must contain no control characters or brackets",
-                    ));
-                }
-                author = Some(value.to_string());
-            }
+            "author" => author = Some(value),
             "year" => {
-                if year.is_some() {
-                    return Err(ParseError::at(line_number, "Duplicate key metadata"));
+                let parsed = value
+                    .parse()
+                    .map_err(|_| line.error("year must be an integer"))?;
+                if !(1..=9999).contains(&parsed) {
+                    return Err(line.error("year must be between 1 and 9999"));
                 }
-                let parsed_year = value
-                    .parse::<i32>()
-                    .map_err(|_| ParseError::at(line_number, "year must be an integer"))?;
-                if !(1..=9999).contains(&parsed_year) {
-                    return Err(ParseError::at(
-                        line_number,
-                        "year must be between 1 and 9999",
-                    ));
-                }
-                year = Some(parsed_year);
+                year = Some(parsed);
             }
             "currency" => {
-                if currency.is_some() {
-                    return Err(ParseError::at(line_number, "Duplicate key metadata"));
-                }
-                if value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase()) {
-                    return Err(ParseError::at(
-                        line_number,
-                        "currency must be three uppercase ASCII letters",
-                    ));
-                }
-                currency = Some(value.to_string());
+                validate_currency(value).map_err(|e| line.error(e))?;
+                currency = Some(value.into());
             }
-            _ => {
-                return Err(ParseError::at(
-                    line_number,
-                    format!("unknown metadata field `{key}`"),
-                ));
-            }
+            _ => return Err(line.error(format!("unknown metadata field `{key}`"))),
         }
     }
-    let author = author.ok_or_else(|| {
-        ParseError::new("missing metadata field `author`; add `author:` (a name is optional)")
-    })?;
+    let missing = |key| format!("parse error: missing metadata field `{key}`");
+    let author = author
+        .ok_or_else(|| format!("{}; add `author:` (a name is optional)", missing("author")))?;
     Ok(JournalMetadata {
-        name: name.ok_or_else(|| ParseError::new("missing metadata field `name`"))?,
-        author: (!author.is_empty()).then_some(author),
-        year: year.ok_or_else(|| ParseError::new("missing metadata field `year`"))?,
-        currency: currency.ok_or_else(|| ParseError::new("missing metadata field `currency`"))?,
+        name: name.ok_or_else(|| missing("name"))?,
+        author: (!author.is_empty()).then(|| author.into()),
+        year: year.ok_or_else(|| missing("year"))?,
+        currency: currency.ok_or_else(|| missing("currency"))?,
     })
 }

@@ -8,17 +8,16 @@ mod queries;
 mod recurring;
 mod validation;
 
-use crate::cli::{Cli, Commands, RecurCommands};
-use crate::models::{
+use clap::{CommandFactory, Parser};
+use cli::{Cli, Commands, RecurCommands};
+use jiff::Zoned;
+use models::{
     Account, Accounts, Journal, JournalMetadata, OptionalSections, Posting, RecurringTransaction,
     Transaction,
 };
-use crate::validation::{
+use validation::{
     validate_account_path, validate_metadata, validate_recurring, validate_transaction,
 };
-use clap::{CommandFactory, Parser};
-use jiff::Zoned;
-use rust_decimal::Decimal;
 
 fn main() {
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
@@ -33,8 +32,9 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<Option<String>, String> {
-    // Initialization must work before a journal exists.
-    if let Commands::Init {
+    use Commands::*;
+    let path = &cli.journal_path;
+    if let Init {
         name,
         author,
         year,
@@ -42,10 +42,10 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
     } = cli.command
     {
         let metadata = JournalMetadata {
-            name: name.trim().to_string(),
+            name: name.trim().into(),
             author: author
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
             year,
             currency,
         };
@@ -63,280 +63,198 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
             transactions: Vec::new(),
             recurring_transactions: Vec::new(),
         };
-        journal::create_journal(cli.journal_path.clone(), &journal).map_err(|error| {
+        journal::create_journal(path, &journal).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("{} already exists", cli.journal_path)
+                format!("{path} already exists")
             } else {
-                format!("failed creating {}: {error}", cli.journal_path)
+                format!("failed creating {path}: {error}")
             }
         })?;
-        return Ok(Some(format!("Created {}.\n", cli.journal_path)));
+        return Ok(Some(format!("Created {path}.\n")));
     }
 
-    let mut journal = journal::load_journal(&cli.journal_path)?;
-
-    if matches!(cli.command, Commands::Recur { .. }) && !journal.sections.recurring {
-        return Err(
-            "recurring commands require a [RECURRING] section; add an empty [RECURRING] section before [TRANSACTIONS] in your journal, then retry"
-                .to_string(),
-        );
+    let mut journal = journal::load_journal(path)?;
+    let year = journal.metadata.year;
+    let today = Zoned::now().date();
+    if matches!(cli.command, Recur { .. }) && !journal.sections.recurring {
+        return Err("recurring commands require a [RECURRING] section; add an empty [RECURRING] section before [TRANSACTIONS] in your journal, then retry".into());
     }
 
-    match cli.command {
-        Commands::Init { .. } => unreachable!("initialization handled before loading"),
-        Commands::Sort => {
-            journal.sort_transactions();
-            journal::write_journal(cli.journal_path, &journal)
-                .map_err(|error| format!("failed saving: {error}"))?;
-            Ok(Some("Journal sorted.\n".to_string()))
-        }
-        Commands::List => Ok(Some(output::format_accounts(&journal.accounts))),
-        Commands::Add { account: path } => {
-            validate_account_path(&path).map_err(|error| format!("invalid account: {error}"))?;
-            let (parent_path, name) = path
-                .rsplit_once('/')
-                .ok_or_else(|| "specify a full account path, e.g. Assets/Bank".to_string())?;
-            let parent = journal
-                .accounts
-                .find_account_mut(parent_path)
-                .ok_or_else(|| format!("unknown parent account `{parent_path}`"))?;
-            if parent.children.iter().any(|child| child.name == name) {
-                return Err(format!("account `{path}` already exists"));
-            }
-            parent.children.push(Account {
-                name: name.to_string(),
-                children: Vec::new(),
-            });
-            journal::write_journal(cli.journal_path, &journal)
-                .map_err(|error| format!("failed saving: {error}"))?;
-            Ok(None)
-        }
-        Commands::Check => Ok(Some(format!("{} is valid\n", cli.journal_path))),
-        Commands::Pnl {
+    // Read-only commands return immediately. Successful mutations share one atomic save.
+    let message = match cli.command {
+        Init { .. } => unreachable!("handled before loading"),
+        Check => return Ok(Some(format!("{path} is valid\n"))),
+        List => return Ok(Some(journal.accounts.indented())),
+        Pnl {
             period,
-            shortcuts,
-            by_month,
-            by_quarter,
+            report,
             depth,
-            format,
         } => {
-            let range = period
-                .request(shortcuts.selection())
-                .resolve(journal.metadata.year, Zoned::now().date())?;
-            let breakdown = if by_month {
-                Some(dates::PeriodBreakdown::Month)
-            } else if by_quarter {
-                Some(dates::PeriodBreakdown::Quarter)
-            } else {
-                None
+            let range = period.request().resolve(year, today)?;
+            let columns = match report.breakdown() {
+                Some(by) => queries::pnl_breakdown(&journal, range, by)?,
+                None => vec![("Amount".into(), queries::pnl(&journal, range))],
             };
-            let columns = if let Some(breakdown) = breakdown {
-                queries::pnl_breakdown(&journal, range, breakdown)?
-            } else {
-                vec![("Amount".to_string(), queries::pnl(&journal, range))]
-            };
-            output::pnl(&columns, &journal.metadata, depth, format)
+            return output::statement(&columns, &journal.metadata, depth, report.format);
         }
-        Commands::Cf {
-            period,
-            shortcuts,
-            format,
-            by_month,
-            by_quarter,
-        } => {
-            let range = period
-                .request(shortcuts.selection())
-                .resolve(journal.metadata.year, Zoned::now().date())?;
-            let breakdown = if by_month {
-                Some(dates::PeriodBreakdown::Month)
-            } else if by_quarter {
-                Some(dates::PeriodBreakdown::Quarter)
-            } else {
-                None
+        Cf { period, report } => {
+            let range = period.request().resolve(year, today)?;
+            let columns = match report.breakdown() {
+                Some(by) => queries::cf_breakdown(&journal, range, by)?,
+                None => vec![("Amount".into(), queries::cf(&journal, range)?)],
             };
-            let columns = if let Some(breakdown) = breakdown {
-                queries::cf_breakdown(&journal, range, breakdown)?
-            } else {
-                vec![("Amount".to_string(), queries::cf(&journal, range)?)]
-            };
-            output::cf(&columns, &journal.metadata, format)
+            return output::cf(&columns, &journal.metadata, report.format);
         }
-        Commands::Bs {
+        Bs {
             date,
+            report,
             depth,
-            format,
-            by_month,
-            by_quarter,
         } => {
             let request = date.request(None);
             let implicit_start = request.shortcut.is_none();
-            let mut range = request.resolve(journal.metadata.year, Zoned::now().date())?;
-            // The default month-end cutoff should compare from January;
-            // only an explicit month/quarter selection narrows the first column.
-            if implicit_start && (by_month || by_quarter) {
+            let mut range = request.resolve(year, today)?;
+            // Default comparisons start in January, not at the current month.
+            if implicit_start {
                 range.from = None;
             }
-            let breakdown = if by_month {
-                Some(dates::PeriodBreakdown::Month)
-            } else if by_quarter {
-                Some(dates::PeriodBreakdown::Quarter)
-            } else {
-                None
+            let columns = match report.breakdown() {
+                Some(by) => queries::bs_breakdown(&journal, range, by)?,
+                None => vec![("Amount".into(), queries::bs(&journal, range))],
             };
-            let columns = if let Some(breakdown) = breakdown {
-                queries::bs_breakdown(&journal, range, breakdown)?
-            } else {
-                vec![("Amount".to_string(), queries::bs(&journal, range))]
-            };
-            output::bs(&columns, &journal.metadata, depth, format)
+            return output::statement(&columns, &journal.metadata, depth, report.format);
         }
-        Commands::Ledger {
-            account,
-            period,
-            shortcuts,
-        } => {
-            let range = period
-                .request(shortcuts.selection())
-                .resolve(journal.metadata.year, Zoned::now().date())?;
+        Ledger { account, period } => {
+            let range = period.request().resolve(year, today)?;
             let account = journal.resolve_account(&account);
             let report = queries::ledger(&journal, account, range)
                 .ok_or_else(|| format!("unknown account `{account}`"))?;
-            Ok(Some(output::format_ledger(
-                account,
-                &report,
-                journal.metadata.year,
-            )))
+            return Ok(Some(output::format_ledger(account, &report, year)));
         }
-        Commands::Recur {
-            command: RecurCommands::List { details },
-        } => Ok(Some(output::format_recurring(
-            &journal.recurring_transactions,
-            details,
-        ))),
-        Commands::Recur {
-            command: RecurCommands::Post { cutoff, dry_run },
-        } => {
-            let through = cutoff
-                .request(Some(dates::PeriodShortcut::Today))
-                .resolve(journal.metadata.year, Zoned::now().date())?
-                .to
-                .ok_or_else(|| "missing posting cutoff".to_string())?;
-            let first = journal.transactions.len();
-            recurring::post_due_transactions(&mut journal, through)?;
-            let transactions = &journal.transactions[first..];
-            if transactions.is_empty() {
-                return Ok(Some("No recurring transactions due.\n".to_string()));
-            }
-            let action = if dry_run { "Would post" } else { "Posted" };
-            let count = transactions.len();
-            let noun = if count == 1 {
-                "transaction"
-            } else {
-                "transactions"
-            };
-            let mut text = format!("{action} {count} recurring {noun}:\n");
-            for transaction in transactions {
-                text.push_str(&format!(
-                    "  {} {}\n",
-                    transaction.date, transaction.description
-                ));
-            }
-            if !dry_run {
-                journal::write_journal(cli.journal_path, &journal)
-                    .map_err(|error| format!("failed saving: {error}"))?;
-            }
-            Ok(Some(text))
+        Sort => {
+            journal.sort_transactions();
+            Some("Journal sorted.\n".into())
         }
-        Commands::Recur {
-            command:
-                RecurCommands::Add {
-                    description,
-                    postings,
-                    start,
-                    frequency,
-                },
-        } => {
-            let start_date = dates::resolve_start_date(
-                journal.metadata.year,
-                start.as_deref(),
-                Zoned::now().date(),
-            )?;
-            let recurring = RecurringTransaction {
-                frequency: frequency.frequency(),
-                start_date,
-                next_date: start_date,
+        Add { account } => {
+            validate_account_path(&account).map_err(|error| format!("invalid account: {error}"))?;
+            let (parent, name) = account
+                .rsplit_once('/')
+                .ok_or("specify a full account path, e.g. Assets/Bank")?;
+            let parent = journal
+                .accounts
+                .find_account_mut(parent)
+                .ok_or_else(|| format!("unknown parent account `{parent}`"))?;
+            if parent.children.iter().any(|child| child.name == name) {
+                return Err(format!("account `{account}` already exists"));
+            }
+            parent.children.push(Account::new(name));
+            None
+        }
+        Recur { command } => match command {
+            RecurCommands::List { details } => {
+                return Ok(Some(output::format_recurring(
+                    &journal.recurring_transactions,
+                    details,
+                )));
+            }
+            RecurCommands::Post { cutoff, dry_run } => {
+                let through = cutoff
+                    .request(Some(dates::PeriodShortcut::Today))
+                    .resolve(year, today)?
+                    .to
+                    .ok_or("missing posting cutoff")?;
+                let first = journal.transactions.len();
+                recurring::post_due_transactions(&mut journal, through)?;
+                let entries = &journal.transactions[first..];
+                if entries.is_empty() {
+                    return Ok(Some("No recurring transactions due.\n".into()));
+                }
+                let action = if dry_run { "Would post" } else { "Posted" };
+                let count = entries.len();
+                let plural = if count == 1 { "" } else { "s" };
+                let mut text = format!("{action} {count} recurring transaction{plural}:\n");
+                for entry in entries {
+                    text.push_str(&format!("  {} {}\n", entry.date, entry.description));
+                }
+                if dry_run {
+                    return Ok(Some(text));
+                }
+                Some(text)
+            }
+            RecurCommands::Add {
                 description,
-                postings: parse_split_postings(postings)?,
-            };
-            validate_recurring(&journal, &recurring)
-                .map_err(|error| format!("invalid recurring template: {error}"))?;
-            journal.recurring_transactions.push(recurring);
-            journal::write_journal(cli.journal_path, &journal)
-                .map_err(|error| format!("failed saving: {error}"))?;
-            Ok(None)
-        }
-        Commands::Post {
+                postings,
+                start,
+                frequency,
+            } => {
+                let start_date = dates::resolve_start_date(year, start.as_deref(), today)?;
+                let template = RecurringTransaction {
+                    frequency: frequency.frequency(),
+                    start_date,
+                    next_date: start_date,
+                    description,
+                    postings: parse_split_postings(postings)?,
+                };
+                validate_recurring(&journal, &template)
+                    .map_err(|error| format!("invalid recurring template: {error}"))?;
+                journal.recurring_transactions.push(template);
+                None
+            }
+        },
+        Post {
             amount,
             from_account,
             to_account,
             description,
-            cashflow,
-            date,
+            options,
         } => {
-            let date = dates::parse_date(journal.metadata.year, &date)?;
+            let posting = |account, amount| Posting {
+                account: journal.resolve_account(account).into(),
+                amount,
+            };
             let postings = vec![
-                Posting {
-                    account: journal.resolve_account(&from_account).to_string(),
-                    amount: -amount,
-                },
-                Posting {
-                    account: journal.resolve_account(&to_account).to_string(),
-                    amount,
-                },
+                posting(&from_account, -amount),
+                posting(&to_account, amount),
             ];
-
-            let mut transaction = Transaction::new(date, description.join(" "), postings);
-            transaction.cashflow = cashflow;
-            save_transaction(cli.journal_path, journal, transaction)
+            let date = dates::parse_date(year, &options.date)?;
+            let mut entry = Transaction::new(date, description.join(" "), postings);
+            entry.cashflow = options.cashflow;
+            record(&mut journal, entry)?;
+            None
         }
-        Commands::Split {
+        Split {
             description,
             postings,
-            cashflow,
-            date,
+            options,
         } => {
-            let date = dates::parse_date(journal.metadata.year, &date)?;
-            let postings = parse_split_postings(postings)?;
-            let mut transaction = Transaction::new(date, description, postings);
-            transaction.cashflow = cashflow;
-            save_transaction(cli.journal_path, journal, transaction)
+            let date = dates::parse_date(year, &options.date)?;
+            let mut entry = Transaction::new(date, description, parse_split_postings(postings)?);
+            entry.cashflow = options.cashflow;
+            record(&mut journal, entry)?;
+            None
         }
-    }
+    };
+    journal::write_journal(path, &journal)?;
+    Ok(message)
+}
+
+fn record(journal: &mut Journal, transaction: Transaction) -> Result<(), String> {
+    validate_transaction(journal, &transaction)
+        .map_err(|error| format!("invalid transaction: {error}"))?;
+    journal.transactions.push(transaction);
+    Ok(())
 }
 
 fn parse_split_postings(values: Vec<String>) -> Result<Vec<Posting>, String> {
     if !values.len().is_multiple_of(2) {
-        return Err("each account must be followed by an amount".to_string());
+        return Err("each account must be followed by an amount".into());
     }
     let mut values = values.into_iter();
-    std::iter::from_fn(|| Some((values.next()?, values.next()?)))
-        .map(|(account, amount)| {
-            let amount = amount
-                .parse::<Decimal>()
-                .map_err(|_| format!("invalid amount `{amount}` for account `{account}`"))?;
-            Ok(Posting { account, amount })
-        })
-        .collect()
-}
-
-fn save_transaction(
-    path: String,
-    mut journal: Journal,
-    transaction: Transaction,
-) -> Result<Option<String>, String> {
-    validate_transaction(&journal, &transaction)
-        .map_err(|error| format!("invalid transaction: {error}"))?;
-    journal.transactions.push(transaction);
-    journal::write_journal(path, &journal).map_err(|error| format!("failed saving: {error}"))?;
-    Ok(None)
+    let mut postings = Vec::new();
+    while let (Some(account), Some(value)) = (values.next(), values.next()) {
+        let amount = value
+            .parse()
+            .map_err(|_| format!("invalid amount `{value}` for account `{account}`"))?;
+        postings.push(Posting { account, amount });
+    }
+    Ok(postings)
 }

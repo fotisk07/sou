@@ -1,6 +1,6 @@
 use crate::{
     completion,
-    dates::{DateRequest, PeriodShortcut},
+    dates::{DateRequest, PeriodBreakdown, PeriodShortcut},
     models::{CashFlowOverride, RecurrenceFrequency},
     output::ReportFormat,
 };
@@ -60,16 +60,7 @@ pub(crate) enum Commands {
         #[command(flatten)]
         period: PeriodArgs,
         #[command(flatten)]
-        shortcuts: PeriodShortcuts,
-        /// Output format; redirect xlsx/pdf output to a file.
-        #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
-        format: ReportFormat,
-        /// Break the selected period into monthly columns.
-        #[arg(long, conflicts_with = "by_quarter", display_order = 50)]
-        by_month: bool,
-        /// Break the selected period into quarterly columns.
-        #[arg(long, display_order = 51)]
-        by_quarter: bool,
+        report: ReportArgs,
         /// Account levels; 0 = totals only.
         #[arg(long, default_value_t = 1, display_order = 52)]
         depth: usize,
@@ -82,34 +73,20 @@ pub(crate) enum Commands {
         #[command(flatten)]
         period: PeriodArgs,
         #[command(flatten)]
-        shortcuts: PeriodShortcuts,
-        /// Output format; redirect xlsx/pdf output to a file.
-        #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
-        format: ReportFormat,
-        /// Break the selected period into monthly columns.
-        #[arg(long, conflicts_with = "by_quarter", display_order = 50)]
-        by_month: bool,
-        /// Break the selected period into quarterly columns.
-        #[arg(long, display_order = 51)]
-        by_quarter: bool,
+        report: ReportArgs,
     },
     /// Show the balance sheet.
     #[command(
         display_order = 4,
-        after_help = "Default: current month-end; other journal years: all dates."
+        after_help = "Default: current month-end; other journal years: all dates.",
+        mut_arg("by_month", |a| a.help("Compare month-end balances, ending at the selected cutoff")),
+        mut_arg("by_quarter", |a| a.help("Compare quarter-end balances, ending at the selected cutoff"))
     )]
     Bs {
         #[command(flatten)]
         date: CutoffArgs,
-        /// Compare month-end balances, ending at the selected cutoff.
-        #[arg(long, conflicts_with = "by_quarter", display_order = 50)]
-        by_month: bool,
-        /// Compare quarter-end balances, ending at the selected cutoff.
-        #[arg(long, display_order = 51)]
-        by_quarter: bool,
-        /// Output format; redirect xlsx/pdf output to a file.
-        #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
-        format: ReportFormat,
+        #[command(flatten)]
+        report: ReportArgs,
         /// Account levels; 0 = totals only.
         #[arg(long, default_value_t = 1, display_order = 52)]
         depth: usize,
@@ -131,12 +108,10 @@ pub(crate) enum Commands {
     )]
     Ledger {
         /// Account path or alias, e.g. Assets/Bank.
-        #[arg(add = ArgValueCompleter::new(completion::accounts))]
+        #[arg(add = ArgValueCompleter::new(completion::posting_accounts))]
         account: String,
         #[command(flatten)]
         period: PeriodArgs,
-        #[command(flatten)]
-        shortcuts: PeriodShortcuts,
     },
     /// Manage recurring transaction templates.
     Recur {
@@ -158,12 +133,8 @@ pub(crate) enum Commands {
         /// Description; quotes optional.
         #[arg(required = true, num_args = 1..)]
         description: Vec<String>,
-        /// Complete cash-flow breakdown; repeat for multiple sections.
-        #[arg(long, value_name = "SECTION=AMOUNT")]
-        cashflow: Vec<CashFlowOverride>,
-        /// Posting date in the journal year.
-        #[arg(short, long, value_name = "DD-MM", default_value_t = Zoned::now().date().strftime("%d-%m").to_string())]
-        date: String,
+        #[command(flatten)]
+        options: PostingArgs,
     },
     /// Record one transaction with multiple postings.
     #[command(
@@ -176,13 +147,40 @@ pub(crate) enum Commands {
         /// Alternating account paths and signed amounts, which must sum to zero.
         #[arg(required = true, num_args = 1.., value_name = "ACCOUNT_AMOUNT", allow_negative_numbers = true)]
         postings: Vec<String>,
-        /// Complete cash-flow breakdown; repeat for multiple sections.
-        #[arg(long, value_name = "SECTION=AMOUNT")]
-        cashflow: Vec<CashFlowOverride>,
-        /// Posting date in the journal year.
-        #[arg(short, long, value_name = "DD-MM", default_value_t = Zoned::now().date().strftime("%d-%m").to_string())]
-        date: String,
+        #[command(flatten)]
+        options: PostingArgs,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct PostingArgs {
+    /// Complete cash-flow breakdown; repeat for multiple sections.
+    #[arg(long, value_name = "SECTION=AMOUNT")]
+    pub cashflow: Vec<CashFlowOverride>,
+    /// Posting date in the journal year.
+    #[arg(short, long, value_name = "DD-MM", default_value_t = Zoned::now().date().strftime("%d-%m").to_string())]
+    pub date: String,
+}
+
+#[derive(Args)]
+pub(crate) struct ReportArgs {
+    /// Output format; redirect xlsx/pdf output to a file.
+    #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
+    pub format: ReportFormat,
+    /// Break the selected period into monthly columns.
+    #[arg(long, conflicts_with = "by_quarter", display_order = 50)]
+    by_month: bool,
+    /// Break the selected period into quarterly columns.
+    #[arg(long, display_order = 51)]
+    by_quarter: bool,
+}
+
+impl ReportArgs {
+    pub fn breakdown(&self) -> Option<PeriodBreakdown> {
+        self.by_month
+            .then_some(PeriodBreakdown::Month)
+            .or(self.by_quarter.then_some(PeriodBreakdown::Quarter))
+    }
 }
 
 #[derive(Subcommand)]
@@ -280,15 +278,12 @@ impl CutoffArgs {
             to: self.to.as_deref(),
             shortcut: self
                 .month
-                .map(|month| month.map_or(PeriodShortcut::CurrentMonth, PeriodShortcut::Month))
-                .or(self.quarter.map(|quarter| {
-                    quarter.map_or(PeriodShortcut::CurrentQuarter, PeriodShortcut::Quarter)
-                }))
+                .map(PeriodShortcut::Month)
+                .or(self.quarter.map(PeriodShortcut::Quarter))
                 .or(self.week.then_some(PeriodShortcut::WeekEnd))
                 .or(self.today.then_some(PeriodShortcut::Today))
                 .or(self.year.then_some(PeriodShortcut::Year))
                 .or(default.filter(|_| self.to.is_none())),
-            default_to_current_month: default.is_none(),
             ..DateRequest::default()
         }
     }
@@ -302,15 +297,25 @@ pub(crate) struct PeriodArgs {
     /// Through this date, inclusive (journal year).
     #[arg(long, value_name = "DD-MM", display_order = 31)]
     to: Option<String>,
+    #[command(flatten)]
+    shortcuts: PeriodShortcuts,
 }
 
 impl PeriodArgs {
-    pub(crate) fn request(&self, shortcut: Option<PeriodShortcut>) -> DateRequest<'_> {
+    pub fn request(&self) -> DateRequest<'_> {
+        let flags = &self.shortcuts;
         DateRequest {
             from: self.from.as_deref(),
             to: self.to.as_deref(),
-            shortcut,
-            default_to_current_month: true,
+            shortcut: flags
+                .month
+                .map(PeriodShortcut::Month)
+                .or(flags.quarter.map(PeriodShortcut::Quarter))
+                .or(flags.year.then_some(PeriodShortcut::Year))
+                .or(flags.mtd.then_some(PeriodShortcut::MonthToDate))
+                .or(flags.qtd.then_some(PeriodShortcut::QuarterToDate))
+                .or(flags.ytd.then_some(PeriodShortcut::YearToDate))
+                .or(flags.last_month.then_some(PeriodShortcut::LastMonth)),
         }
     }
 }
@@ -339,26 +344,4 @@ pub(crate) struct PeriodShortcuts {
     /// Previous whole month (current year only).
     #[arg(long, display_order = 13)]
     last_month: bool,
-}
-
-impl PeriodShortcuts {
-    pub(crate) fn selection(&self) -> Option<PeriodShortcut> {
-        match self {
-            Self {
-                month: Some(month), ..
-            } => Some(month.map_or(PeriodShortcut::CurrentMonth, PeriodShortcut::Month)),
-            Self {
-                quarter: Some(quarter),
-                ..
-            } => Some(quarter.map_or(PeriodShortcut::CurrentQuarter, PeriodShortcut::Quarter)),
-            Self { year: true, .. } => Some(PeriodShortcut::Year),
-            Self { mtd: true, .. } => Some(PeriodShortcut::MonthToDate),
-            Self { qtd: true, .. } => Some(PeriodShortcut::QuarterToDate),
-            Self { ytd: true, .. } => Some(PeriodShortcut::YearToDate),
-            Self {
-                last_month: true, ..
-            } => Some(PeriodShortcut::LastMonth),
-            _ => None,
-        }
-    }
 }

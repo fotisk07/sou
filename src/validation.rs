@@ -65,12 +65,7 @@ pub fn validate_transaction(
     journal: &Journal,
     transaction: &Transaction,
 ) -> Result<(), ValidationError> {
-    if i32::from(transaction.date.year()) != journal.metadata.year {
-        return Err(ValidationError::DateOutsideJournalYear {
-            date: transaction.date,
-            year: journal.metadata.year,
-        });
-    }
+    validate_date(transaction.date, journal.metadata.year)?;
     validate_postings(journal, &transaction.description, &transaction.postings)?;
     if !transaction.cashflow.is_empty() {
         let invalid = |reason: String| {
@@ -115,16 +110,18 @@ pub fn validate_recurring(
     journal: &Journal,
     recurring: &RecurringTransaction,
 ) -> Result<(), ValidationError> {
-    if i32::from(recurring.start_date.year()) != journal.metadata.year {
-        return Err(ValidationError::DateOutsideJournalYear {
-            date: recurring.start_date,
-            year: journal.metadata.year,
-        });
-    }
+    validate_date(recurring.start_date, journal.metadata.year)?;
     if recurring.next_date < recurring.start_date {
         return Err(ValidationError::NextDateBeforeStart);
     }
     validate_postings(journal, &recurring.description, &recurring.postings)
+}
+
+fn validate_date(date: Date, year: i32) -> Result<(), ValidationError> {
+    if i32::from(date.year()) != year {
+        return Err(ValidationError::DateOutsideJournalYear { date, year });
+    }
+    Ok(())
 }
 
 fn validate_postings(
@@ -156,41 +153,36 @@ fn validate_postings(
     Ok(())
 }
 
-pub fn validate_metadata(metadata: &JournalMetadata) -> Result<(), String> {
-    if metadata.name.trim().is_empty()
-        || metadata
-            .name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '[' | ']'))
-    {
-        return Err(
-            "journal name must be nonempty and contain no control characters or brackets"
-                .to_string(),
-        );
-    }
-    if let Some(author) = &metadata.author
-        && (author.trim().is_empty()
-            || author
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '[' | ']')))
-    {
-        return Err(
-            "journal author must be nonempty and contain no control characters or brackets"
-                .to_string(),
-        );
-    }
-    if !(1..=9999).contains(&metadata.year) {
-        return Err("year must be between 1 and 9999".to_string());
-    }
-    if metadata.currency.len() != 3
-        || !metadata
-            .currency
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase())
-    {
-        return Err("currency must be three uppercase ASCII letters".to_string());
+pub fn valid_label(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '[' | ']'))
+}
+
+pub fn validate_currency(currency: &str) -> Result<(), &'static str> {
+    if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err("currency must be three uppercase ASCII letters");
     }
     Ok(())
+}
+
+pub fn validate_metadata(metadata: &JournalMetadata) -> Result<(), String> {
+    let label = |field, value: &str| {
+        if value.trim().is_empty() || !valid_label(value) {
+            return Err(format!(
+                "journal {field} must be nonempty and contain no control characters or brackets"
+            ));
+        }
+        Ok(())
+    };
+    label("name", &metadata.name)?;
+    if let Some(author) = &metadata.author {
+        label("author", author)?;
+    }
+    if !(1..=9999).contains(&metadata.year) {
+        return Err("year must be between 1 and 9999".into());
+    }
+    validate_currency(&metadata.currency).map_err(String::from)
 }
 
 pub fn validate_account_path(path: &str) -> Result<(), ValidationError> {
@@ -215,7 +207,8 @@ pub fn validate_journal(journal: &Journal) -> Result<(), ValidationError> {
         accounts.extend(&account.children);
     }
 
-    for (index, alias) in journal.aliases.iter().enumerate() {
+    let mut names = std::collections::HashSet::new();
+    for alias in &journal.aliases {
         if validate_account_name(&alias.name).is_err()
             || alias.name.starts_with('-')
             || alias.name.contains('=')
@@ -225,10 +218,7 @@ pub fn validate_journal(journal: &Journal) -> Result<(), ValidationError> {
         if journal.accounts.find_account(&alias.name).is_some() {
             return Err(ValidationError::AliasConflict(alias.name.clone()));
         }
-        if journal.aliases[..index]
-            .iter()
-            .any(|other| other.name == alias.name)
-        {
+        if !names.insert(&alias.name) {
             return Err(ValidationError::DuplicateAlias(alias.name.clone()));
         }
         if journal.accounts.find_account(&alias.account).is_none() {

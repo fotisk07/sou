@@ -2,59 +2,19 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 
 #[derive(Debug, PartialEq)]
-pub struct Accounts {
-    assets: Account,
-    liabilities: Account,
-    equity: Account,
-    income: Account,
-    expenses: Account,
-}
+pub struct Accounts([Account; 5]);
+
 impl Accounts {
     pub fn new() -> Self {
-        Self {
-            assets: Account {
-                name: "Assets".to_string(),
-                children: vec![],
-            },
-            liabilities: Account {
-                name: "Liabilities".to_string(),
-                children: vec![],
-            },
-            equity: Account {
-                name: "Equity".to_string(),
-                children: vec![],
-            },
-            income: Account {
-                name: "Income".to_string(),
-                children: vec![],
-            },
-            expenses: Account {
-                name: "Expenses".to_string(),
-                children: vec![],
-            },
-        }
+        Self(["Assets", "Liabilities", "Equity", "Income", "Expenses"].map(Account::new))
     }
 
     pub fn roots(&self) -> impl Iterator<Item = &Account> {
-        [
-            &self.assets,
-            &self.liabilities,
-            &self.equity,
-            &self.income,
-            &self.expenses,
-        ]
-        .into_iter()
+        self.0.iter()
     }
 
     pub fn root_mut(&mut self, name: &str) -> Option<&mut Account> {
-        match name {
-            "Assets" => Some(&mut self.assets),
-            "Liabilities" => Some(&mut self.liabilities),
-            "Equity" => Some(&mut self.equity),
-            "Income" => Some(&mut self.income),
-            "Expenses" => Some(&mut self.expenses),
-            _ => None,
-        }
+        self.0.iter_mut().find(|root| root.name == name)
     }
 
     pub fn find_account_mut(&mut self, path: &str) -> Option<&mut Account> {
@@ -69,31 +29,46 @@ impl Accounts {
         Some(current)
     }
 
-    pub fn find_account(&self, name: &str) -> Option<&Account> {
-        let mut parts = name.split('/');
-
-        let account_type = parts.next()?;
-
-        let mut current = match account_type {
-            "Assets" => &self.assets,
-            "Equity" => &self.equity,
-            "Liabilities" => &self.liabilities,
-            "Income" => &self.income,
-            "Expenses" => &self.expenses,
-            _ => return None,
-        };
-
+    pub fn find_account(&self, path: &str) -> Option<&Account> {
+        let mut parts = path.split('/');
+        let root = parts.next()?;
+        let mut current = self.roots().find(|account| account.name == root)?;
         for part in parts {
             current = current.children.iter().find(|child| child.name == part)?;
         }
-
         Some(current)
     }
+
+    pub fn indented(&self) -> String {
+        fn append(account: &Account, depth: usize, text: &mut String) {
+            text.push_str(&"  ".repeat(depth));
+            text.push_str(&account.name);
+            text.push('\n');
+            for child in &account.children {
+                append(child, depth + 1, text);
+            }
+        }
+        let mut text = String::new();
+        for root in self.roots() {
+            append(root, 0, &mut text);
+        }
+        text
+    }
 }
+
 #[derive(Debug, PartialEq)]
 pub struct Account {
     pub name: String,
     pub children: Vec<Account>,
+}
+
+impl Account {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            children: Vec::new(),
+        }
+    }
 }
 
 /// Match an account itself or a descendant, respecting path component boundaries.
@@ -238,16 +213,19 @@ impl std::str::FromStr for CashFlowOverride {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let (role, amount) = value.split_once('=').ok_or("expected SECTION=AMOUNT")?;
-        let role: CashFlowRole = role.trim().parse()?;
+        Self::parse(role.trim(), amount.trim())
+    }
+}
+
+impl CashFlowOverride {
+    pub fn parse(role: &str, amount: &str) -> Result<Self, String> {
+        let role: CashFlowRole = role.parse()?;
         if matches!(role, CashFlowRole::Cash | CashFlowRole::Opening) {
             return Err(
                 "cash-flow overrides require operating, savings, investing, or financing".into(),
             );
         }
-        let amount: Decimal = amount
-            .trim()
-            .parse()
-            .map_err(|_| "invalid cash-flow amount")?;
+        let amount: Decimal = amount.parse().map_err(|_| "invalid cash-flow amount")?;
         if amount.normalize().scale() > 2 {
             return Err("cash-flow amounts require at most two decimal places".into());
         }

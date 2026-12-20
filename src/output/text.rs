@@ -1,6 +1,6 @@
-use super::{Report, ReportRow, RowKind};
+use super::{Report, RowKind};
 use crate::dates::DateRange;
-use crate::models::{Account, Accounts, RecurringTransaction};
+use crate::models::RecurringTransaction;
 use crate::queries::LedgerReport;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -12,23 +12,6 @@ use tabled::{
         style::{HorizontalLine, VerticalLine},
     },
 };
-
-pub fn format_accounts(accounts: &Accounts) -> String {
-    fn add_account(account: &Account, depth: usize, text: &mut String) {
-        text.push_str(&"  ".repeat(depth));
-        text.push_str(&account.name);
-        text.push('\n');
-        for child in &account.children {
-            add_account(child, depth + 1, text);
-        }
-    }
-
-    let mut text = String::new();
-    for root in accounts.roots() {
-        add_account(root, 0, &mut text);
-    }
-    text
-}
 
 pub fn format_recurring(templates: &[RecurringTransaction], details: bool) -> String {
     if templates.is_empty() {
@@ -123,38 +106,26 @@ pub(super) fn report(report: &Report, depth: usize) -> String {
     let mut header = vec!["Account".to_string()];
     header.extend(report.columns.iter().cloned());
     builder.push_record(header);
-    let mut root: Option<&ReportRow> = None;
     let mut result_row = 0;
-    for row in &report.rows {
-        if row.depth == 0 {
-            if let Some(previous) = root.take() {
-                add_row(
-                    &mut builder,
-                    format!("Total {}", previous.name),
-                    &previous.amounts,
-                );
-            }
-            if row.kind == RowKind::Result {
-                result_row = builder.count_records();
-                add_row(&mut builder, row.name.clone(), &row.amounts);
-            } else {
-                if builder.count_records() > 1 {
-                    builder.push_record(vec![String::new(); report.columns.len() + 1]);
-                }
-                if depth > 0 {
-                    let mut heading = vec![String::new(); report.columns.len() + 1];
-                    heading[0] = row.name.to_uppercase();
-                    builder.push_record(heading);
-                }
-                root = Some(row);
-            }
-        } else {
-            add_row(
-                &mut builder,
-                format!("{}{}", "  ".repeat(row.depth), row.name),
-                &row.amounts,
-            );
+    for (root, children) in report.sections() {
+        if root.kind == RowKind::Result {
+            result_row = builder.count_records();
+            add_row(&mut builder, root.name.clone(), &root.amounts);
+            continue;
         }
+        if builder.count_records() > 1 {
+            builder.push_record(vec![String::new(); report.columns.len() + 1]);
+        }
+        if depth > 0 {
+            let mut heading = vec![String::new(); report.columns.len() + 1];
+            heading[0] = root.name.to_uppercase();
+            builder.push_record(heading);
+        }
+        for row in children {
+            let label = format!("{}{}", "  ".repeat(row.depth), row.name);
+            add_row(&mut builder, label, &row.amounts);
+        }
+        add_row(&mut builder, format!("Total {}", root.name), &root.amounts);
     }
     let mut table = builder.build();
     let style = Style::blank().horizontals([

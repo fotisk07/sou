@@ -3,13 +3,14 @@ mod pdf;
 mod text;
 mod xlsx;
 
-pub use text::{format_accounts, format_ledger, format_recurring};
+pub use text::{format_ledger, format_recurring};
 
 use crate::{
     models::JournalMetadata,
-    queries::{BsReport, PnlReport},
+    queries::{AccountReport, CF_ACTIVITIES, CfReport, Statement},
 };
 use rust_decimal::Decimal;
+use std::io::{IsTerminal, Write};
 
 #[derive(Clone, Copy, clap::ValueEnum, Default)]
 pub(crate) enum ReportFormat {
@@ -36,6 +37,18 @@ struct ReportRow {
     amounts: Vec<Decimal>,
 }
 
+impl ReportRow {
+    fn root(name: &str, kind: RowKind, amounts: impl Iterator<Item = Decimal>) -> Self {
+        Self {
+            name: name.into(),
+            path: name.into(),
+            depth: 0,
+            kind,
+            amounts: amounts.collect(),
+        }
+    }
+}
+
 struct Report {
     title: &'static str,
     period: String,
@@ -44,128 +57,123 @@ struct Report {
     rows: Vec<ReportRow>,
 }
 
-// Query adapters provide numbers; hierarchy and depth selection happen only here.
-struct SourceRow {
-    name: String,
-    depth: usize,
-    amounts: Vec<Decimal>,
-    direct: Vec<Decimal>,
+impl Report {
+    // Text and PDF show section totals below their details; exports keep tree order.
+    fn sections(&self) -> impl Iterator<Item = (&ReportRow, &[ReportRow])> {
+        self.rows
+            .chunk_by(|_, next| next.depth > 0)
+            .map(|section| (&section[0], &section[1..]))
+    }
 }
 
-fn select_rows(source: &[SourceRow], depth: usize) -> Vec<ReportRow> {
-    let mut visible: Vec<bool> = source
-        .iter()
-        .map(|row| {
-            row.depth == 0
-                || row
-                    .amounts
-                    .iter()
-                    .chain(&row.direct)
-                    .any(|amount| !amount.is_zero())
-        })
-        .collect();
+// Columns share a preorder account tree. Keep ancestors of active children,
+// even if those children's amounts cancel in every column.
+fn select_rows(columns: &[(String, AccountReport)], depth: usize) -> Vec<ReportRow> {
+    let source = &columns[0].1.rows;
+    let values = |index: usize| columns.iter().map(move |(_, report)| &report.rows[index]);
+    let mut kinds = vec![None; source.len()];
     let mut parents = Vec::new();
     for (index, row) in source.iter().enumerate() {
         parents.truncate(row.depth);
-        if visible[index] {
+        if row.depth == 0 {
+            kinds[index] = Some(RowKind::Subtotal);
+        } else if values(index).any(|r| !r.amount.is_zero() || !r.direct.is_zero()) {
+            kinds[index] = Some(RowKind::Account);
             for &parent in &parents {
-                visible[parent] = true;
+                kinds[parent] = Some(RowKind::Subtotal);
             }
         }
         parents.push(index);
     }
-    let mut result = Vec::new();
+    let mut rows = Vec::new();
     let mut path = Vec::new();
     for (index, row) in source.iter().enumerate() {
-        path.truncate(row.depth);
-        path.push(row.name.as_str());
-        if !visible[index] || row.depth > depth {
+        let Some(mut kind) = kinds[index] else {
+            continue;
+        };
+        if row.depth > depth {
             continue;
         }
-        let expanded = source[index + 1..]
-            .iter()
-            .enumerate()
-            .take_while(|(_, child)| child.depth > row.depth)
-            .any(|(offset, child)| visible[index + 1 + offset] && child.depth <= depth);
-        result.push(ReportRow {
-            name: row.name.clone(),
+        // A collapsed account shows its full balance without a separate direct row.
+        if row.depth == depth && depth > 0 {
+            kind = RowKind::Account;
+        }
+        path.truncate(row.depth);
+        path.push(row.account.as_str());
+        rows.push(ReportRow {
+            name: row.account.clone(),
             path: path.join("/"),
             depth: row.depth,
-            kind: if row.depth == 0 || expanded {
-                RowKind::Subtotal
-            } else {
-                RowKind::Account
-            },
-            amounts: row.amounts.clone(),
+            kind,
+            amounts: values(index).map(|r| r.amount).collect(),
         });
-        // Section-root direct values are already represented by section totals
-        // (and the synthetic current-year result in balance-sheet equity).
-        if row.depth > 0 && expanded && row.direct.iter().any(|amount| !amount.is_zero()) {
-            result.push(ReportRow {
-                name: "(direct)".to_string(),
+        if row.depth > 0 && kind == RowKind::Subtotal && values(index).any(|r| !r.direct.is_zero())
+        {
+            rows.push(ReportRow {
+                name: "(direct)".into(),
                 path: path.join("/"),
                 depth: row.depth + 1,
                 kind: RowKind::Direct,
-                amounts: row.direct.clone(),
+                amounts: values(index).map(|r| r.direct).collect(),
             });
         }
     }
-    result
+    rows
 }
 
-pub fn pnl(
-    columns: &[(String, PnlReport)],
+pub fn statement(
+    columns: &[(String, AccountReport)],
     metadata: &JournalMetadata,
     depth: usize,
     format: ReportFormat,
 ) -> Result<Option<String>, String> {
-    // Breakdown queries append the full-period Total column last.
-    let range = columns.last().expect("at least one P&L column").1.range;
-    let source: Vec<_> = columns[0]
-        .1
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| SourceRow {
-            name: row.account.clone(),
-            depth: row.depth,
-            amounts: columns
-                .iter()
-                .map(|(_, report)| report.rows[index].amount)
-                .collect(),
-            direct: columns
-                .iter()
-                .map(|(_, report)| report.rows[index].direct)
-                .collect(),
-        })
-        .collect();
-    let mut rows = select_rows(&source, depth);
-    rows.push(ReportRow {
-        name: "Net Result".to_string(),
-        path: "Net Result".to_string(),
-        depth: 0,
-        kind: RowKind::Result,
-        amounts: columns
-            .iter()
-            .map(|(_, report)| report.net_result)
-            .collect(),
-    });
-    render(
-        &Report {
-            title: "Profit and Loss",
-            has_total_column: columns.len() > 1,
-            period: text::format_period(range, metadata.year),
-            columns: columns.iter().map(|(label, _)| label.clone()).collect(),
-            rows,
-        },
-        metadata,
-        depth,
-        format,
-    )
+    let last = &columns.last().expect("at least one report column").1;
+    let range = last.range;
+    let mut rows = select_rows(columns, depth);
+    let (title, period) = match last.statement {
+        Statement::Pnl => {
+            let totals = columns.iter().map(|(_, report)| report.net_result);
+            rows.push(ReportRow::root("Net Result", RowKind::Result, totals));
+            ("Profit and Loss", text::format_period(range, metadata.year))
+        }
+        Statement::Bs => {
+            let totals = columns.iter().map(|(_, report)| {
+                report
+                    .rows
+                    .iter()
+                    .filter(|row| row.depth == 0 && row.account != "Assets")
+                    .map(|row| row.amount)
+                    .sum()
+            });
+            rows.push(ReportRow::root(
+                "Total Liabilities and Equity",
+                RowKind::Result,
+                totals,
+            ));
+            let at = range
+                .to
+                .map(|date| date.strftime("%d %b %Y").to_string())
+                .unwrap_or_else(|| format!("31 Dec {:04}", metadata.year));
+            let prefix = if columns.len() > 1 {
+                "Snapshots through"
+            } else {
+                "As of"
+            };
+            ("Balance Sheet", format!("{prefix} {at}"))
+        }
+    };
+    let report = Report {
+        title,
+        period,
+        has_total_column: last.statement == Statement::Pnl && columns.len() > 1,
+        columns: columns.iter().map(|(label, _)| label.clone()).collect(),
+        rows,
+    };
+    render(&report, metadata, depth, format)
 }
 
 pub fn cf(
-    columns: &[(String, crate::queries::CfReport)],
+    columns: &[(String, CfReport)],
     metadata: &JournalMetadata,
     format: ReportFormat,
 ) -> Result<Option<String>, String> {
@@ -175,111 +183,28 @@ pub fn cf(
         .1
         .range;
     let mut rows = Vec::new();
-    for (index, (_, name)) in crate::queries::CF_ACTIVITIES.iter().enumerate() {
+    for (index, (_, name)) in CF_ACTIVITIES.iter().enumerate() {
         if columns.iter().any(|(_, report)| report.active[index]) {
-            rows.push(ReportRow {
-                name: (*name).into(),
-                path: (*name).into(),
-                depth: 0,
-                kind: RowKind::Subtotal,
-                amounts: columns
-                    .iter()
-                    .map(|(_, report)| report.amounts[index])
-                    .collect(),
-            });
+            let amounts = columns.iter().map(|(_, report)| report.amounts[index]);
+            rows.push(ReportRow::root(name, RowKind::Subtotal, amounts));
         }
     }
-    rows.push(ReportRow {
-        name: "Net change in cash".into(),
-        path: "Net change in cash".into(),
-        depth: 0,
-        kind: RowKind::Result,
-        amounts: columns
-            .iter()
-            .map(|(_, report)| report.amounts.iter().sum())
-            .collect(),
-    });
-    render(
-        &Report {
-            title: "Cash Flow Statement",
-            period: text::format_period(range, metadata.year),
-            columns: columns.iter().map(|(label, _)| label.clone()).collect(),
-            has_total_column: columns.len() > 1,
-            rows,
-        },
-        metadata,
-        0,
-        format,
-    )
-}
-
-pub fn bs(
-    columns: &[(String, BsReport)],
-    metadata: &JournalMetadata,
-    depth: usize,
-    format: ReportFormat,
-) -> Result<Option<String>, String> {
-    let source: Vec<_> = columns[0]
-        .1
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| SourceRow {
-            name: row.account.clone(),
-            depth: row.depth,
-            amounts: columns
-                .iter()
-                .map(|(_, report)| report.rows[index].amount)
-                .collect(),
-            direct: columns
-                .iter()
-                .map(|(_, report)| report.rows[index].direct)
-                .collect(),
-        })
-        .collect();
     let totals = columns
         .iter()
-        .map(|(_, report)| {
-            report
-                .rows
-                .iter()
-                .filter(|row| row.depth == 0 && row.account != "Assets")
-                .map(|row| row.amount)
-                .sum()
-        })
-        .collect();
-    let mut rows = select_rows(&source, depth);
-    rows.push(ReportRow {
-        name: "Total Liabilities and Equity".to_string(),
-        path: "Total Liabilities and Equity".to_string(),
-        depth: 0,
-        kind: RowKind::Result,
-        amounts: totals,
-    });
-    let at = columns
-        .last()
-        .expect("at least one balance-sheet column")
-        .1
-        .range
-        .to
-        .map(|date| date.strftime("%d %b %Y").to_string())
-        .unwrap_or_else(|| format!("31 Dec {:04}", metadata.year));
-    render(
-        &Report {
-            title: "Balance Sheet",
-            has_total_column: false,
-            period: if columns.len() > 1 {
-                format!("Snapshots through {at}")
-            } else {
-                format!("As of {at}")
-            },
-            columns: columns.iter().map(|(label, _)| label.clone()).collect(),
-            rows,
-        },
-        metadata,
-        depth,
-        format,
-    )
+        .map(|(_, report)| report.amounts.iter().sum());
+    rows.push(ReportRow::root(
+        "Net change in cash",
+        RowKind::Result,
+        totals,
+    ));
+    let report = Report {
+        title: "Cash Flow Statement",
+        period: text::format_period(range, metadata.year),
+        columns: columns.iter().map(|(label, _)| label.clone()).collect(),
+        has_total_column: columns.len() > 1,
+        rows,
+    };
+    render(&report, metadata, 0, format)
 }
 
 fn render(
@@ -288,33 +213,29 @@ fn render(
     depth: usize,
     format: ReportFormat,
 ) -> Result<Option<String>, String> {
-    use std::io::{IsTerminal, Write};
-    match format {
-        ReportFormat::Text => Ok(Some(text::report(report, depth))),
-        ReportFormat::Csv => csv::report(report)
-            .map(Some)
-            .map_err(|error| format!("failed exporting report: {error}")),
-        ReportFormat::Xlsx | ReportFormat::Pdf => {
-            let extension = if matches!(format, ReportFormat::Pdf) {
-                "pdf"
-            } else {
-                "xlsx"
-            };
-            if std::io::stdout().is_terminal() {
-                return Err(format!(
-                    "redirect binary output to a file, e.g. sou pnl --format {extension} > pnl.{extension}"
-                ));
-            }
-            let bytes = match format {
-                ReportFormat::Pdf => pdf::report(report, metadata),
-                _ => xlsx::report(report, metadata).map_err(|error| error.to_string()),
-            }
-            .map_err(|error| format!("failed exporting report: {error}"))?;
-            std::io::stdout()
-                .lock()
-                .write_all(&bytes)
-                .map_err(|error| format!("failed writing {extension}: {error}"))?;
-            Ok(None)
+    let extension = match format {
+        ReportFormat::Text => return Ok(Some(text::report(report, depth))),
+        ReportFormat::Csv => {
+            return csv::report(report)
+                .map(Some)
+                .map_err(|error| format!("failed exporting report: {error}"));
         }
+        ReportFormat::Xlsx => "xlsx",
+        ReportFormat::Pdf => "pdf",
+    };
+    if std::io::stdout().is_terminal() {
+        return Err(format!(
+            "redirect binary output to a file, e.g. sou pnl --format {extension} > pnl.{extension}"
+        ));
     }
+    let bytes = match format {
+        ReportFormat::Pdf => pdf::report(report, metadata),
+        _ => xlsx::report(report, metadata).map_err(|error| error.to_string()),
+    }
+    .map_err(|error| format!("failed exporting report: {error}"))?;
+    std::io::stdout()
+        .lock()
+        .write_all(&bytes)
+        .map_err(|error| format!("failed writing {extension}: {error}"))?;
+    Ok(None)
 }

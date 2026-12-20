@@ -57,9 +57,6 @@ pub struct DateRequest<'a> {
     pub from: Option<&'a str>,
     pub to: Option<&'a str>,
     pub shortcut: Option<PeriodShortcut>,
-    /// Default to the current month only for current-year journals.
-    /// Cumulative reports use the resolved upper bound and ignore the lower bound.
-    pub default_to_current_month: bool,
 }
 
 impl DateRequest<'_> {
@@ -71,12 +68,9 @@ impl DateRequest<'_> {
             }
             return shortcut.resolve(year, today);
         }
-        if self.default_to_current_month
-            && self.from.is_none()
-            && self.to.is_none()
-            && year == i32::from(today.year())
-        {
-            return PeriodShortcut::Month(today.month() as u8).resolve(year, today);
+        // With no selection, historical journals show the whole year.
+        if self.from.is_none() && self.to.is_none() && year == i32::from(today.year()) {
+            return PeriodShortcut::Month(None).resolve(year, today);
         }
         let from = self.from.map(|value| parse_date(year, value)).transpose()?;
         let to = self.to.map(|value| parse_date(year, value)).transpose()?;
@@ -109,10 +103,9 @@ impl DateRange {
 #[derive(Clone, Copy)]
 pub enum PeriodShortcut {
     Year,
-    Month(u8),
-    Quarter(u8),
-    CurrentMonth,
-    CurrentQuarter,
+    /// A bare month or quarter flag selects the current one.
+    Month(Option<u8>),
+    Quarter(Option<u8>),
     MonthToDate,
     QuarterToDate,
     YearToDate,
@@ -124,7 +117,8 @@ pub enum PeriodShortcut {
 impl PeriodShortcut {
     /// Resolve calendar shortcuts independently of CLI parsing and the system clock.
     fn resolve(self, year: i32, today: Date) -> Result<DateRange, String> {
-        if !matches!(self, Self::Year | Self::Month(_) | Self::Quarter(_))
+        use PeriodShortcut::*;
+        if !matches!(self, Year | Month(Some(_)) | Quarter(Some(_)))
             && year != i32::from(today.year())
         {
             return Err(format!(
@@ -134,44 +128,36 @@ impl PeriodShortcut {
         }
 
         let current_month = today.month() as u8;
-        let quarter_start = |month: u8| ((month - 1) / 3) * 3 + 1;
+        let current_quarter = (current_month - 1) / 3 + 1;
         let (first_month, last_month) = match self {
-            Self::Year => (1, 12),
-            Self::Month(month) => (month, month),
-            Self::Quarter(quarter) => {
+            Year => (1, 12),
+            Month(Some(month)) => (month, month),
+            Quarter(number) => {
+                let quarter = number.unwrap_or(current_quarter);
                 if !(1..=4).contains(&quarter) {
                     return Err("quarter must be between 1 and 4".to_string());
                 }
                 let first = (quarter - 1) * 3 + 1;
                 (first, first + 2)
             }
-            Self::CurrentMonth | Self::MonthToDate => (current_month, current_month),
-            Self::CurrentQuarter => {
-                let first = quarter_start(current_month);
-                (first, first + 2)
-            }
-            Self::QuarterToDate => (quarter_start(current_month), current_month),
-            Self::YearToDate => (1, current_month),
-            Self::WeekEnd => {
-                let year_end =
-                    Date::new(today.year(), 12, 31).map_err(|error| error.to_string())?;
-                let days = i64::from(6 - today.weekday().to_monday_zero_offset());
-                let to = today
-                    .checked_add(Span::new().days(days))
-                    .map(|date| date.min(year_end))
-                    .unwrap_or(year_end);
+            Month(None) | MonthToDate => (current_month, current_month),
+            QuarterToDate => ((current_quarter - 1) * 3 + 1, current_month),
+            YearToDate => (1, current_month),
+            Today | WeekEnd => {
+                let mut to = today;
+                if matches!(self, WeekEnd) {
+                    let days = i64::from(6 - today.weekday().to_monday_zero_offset());
+                    to = today
+                        .checked_add(Span::new().days(days))
+                        .unwrap_or(today.last_of_year())
+                        .min(today.last_of_year());
+                }
                 return Ok(DateRange {
                     from: None,
                     to: Some(to),
                 });
             }
-            Self::Today => {
-                return Ok(DateRange {
-                    from: None,
-                    to: Some(today),
-                });
-            }
-            Self::LastMonth => {
+            LastMonth => {
                 if current_month == 1 {
                     return Err("last month belongs to the previous year; use a journal for that year with -m 12".to_string());
                 }
@@ -182,20 +168,15 @@ impl PeriodShortcut {
             return Err("month must be between 1 and 12".to_string());
         }
         let year = i16::try_from(year).map_err(|_| format!("invalid journal year {year}"))?;
-        let from = Date::new(year, first_month as i8, 1)
-            .map_err(|_| format!("invalid journal year {year}"))?;
-        let last = Date::new(year, last_month as i8, 1)
-            .map_err(|_| format!("invalid journal year {year}"))?;
-        let to = if matches!(
-            self,
-            Self::MonthToDate | Self::QuarterToDate | Self::YearToDate
-        ) {
-            today
-        } else {
-            last.last_of_month()
+        let start = |month: u8| {
+            Date::new(year, month as i8, 1).map_err(|_| format!("invalid journal year {year}"))
+        };
+        let to = match self {
+            MonthToDate | QuarterToDate | YearToDate => today,
+            _ => start(last_month)?.last_of_month(),
         };
         Ok(DateRange {
-            from: Some(from),
+            from: Some(start(first_month)?),
             to: Some(to),
         })
     }
