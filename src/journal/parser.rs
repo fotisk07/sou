@@ -55,7 +55,7 @@ impl<'a> Source<'a> {
             .ok_or_else(|| self.error(format!("expected {expected}")))
     }
 
-    fn posting(self) -> Result<Posting, String> {
+    fn posting(self, inline_comment: Option<String>) -> Result<Posting, String> {
         let mut parts = self.text.split_whitespace();
         let account = parts
             .next()
@@ -71,14 +71,18 @@ impl<'a> Source<'a> {
             amount: amount
                 .parse()
                 .map_err(|_| self.error(format!("invalid amount `{amount}`")))?,
+            inline_comment,
         })
     }
 }
 
 pub fn parse_journal(text: &str) -> Result<Journal, String> {
-    let (header, body) = Source { text, line: 1 }.required("[ACCOUNTS]")?;
+    let (prefix, transactions) = Source { text, line: 1 }.required("[TRANSACTIONS]")?;
+    if let Some(line) = prefix.lines().find(|line| line.text.contains('#')) {
+        return Err(line.error("comments are only allowed in [TRANSACTIONS]"));
+    }
+    let (header, body) = prefix.required("[ACCOUNTS]")?;
     let (_, metadata) = header.required("[JOURNAL]")?;
-    let (body, transactions) = body.required("[TRANSACTIONS]")?;
     let (body, recurring) = body.split("[RECURRING]");
     let (accounts, aliases) = body.split("[ALIASES]");
     let sections = OptionalSections {
@@ -145,20 +149,48 @@ fn parse_aliases(section: Source) -> Result<Vec<AccountAlias>, String> {
 
 fn parse_transactions(section: Source) -> Result<Vec<Transaction>, String> {
     let mut lines = section.lines().peekable();
-    let mut transactions = Vec::new();
-    while let Some(header) = lines.next() {
-        let (date, description) = header
+    let mut transactions: Vec<Transaction> = Vec::new();
+    let mut comments = Vec::new();
+    while let Some(mut line) = lines.next() {
+        let inline_comment = match line.text.split_once('#') {
+            Some((text, comment)) if text.trim().is_empty() => {
+                if line.line == section.line || lines.peek().is_none() {
+                    return Err(line.error(
+                        "standalone comments must precede a transaction on their own line",
+                    ));
+                }
+                comments.push(comment.trim().into());
+                continue;
+            }
+            Some((text, comment)) => {
+                line.text = text.trim_end();
+                Some(comment.trim().into())
+            }
+            None => None,
+        };
+        if line.text.starts_with(' ') {
+            if !comments.is_empty() {
+                return Err(line.error("standalone comments cannot interrupt postings"));
+            }
+            let entry = transactions
+                .last_mut()
+                .ok_or_else(|| line.error("posting without a transaction"))?;
+            entry.postings.push(line.posting(inline_comment)?);
+            continue;
+        }
+        let (date, description) = line
             .text
             .split_once(char::is_whitespace)
-            .ok_or_else(|| header.error("expected DATE DESCRIPTION"))?;
-        let date = date
-            .parse()
-            .map_err(|_| header.error(format!("invalid date `{date}`")))?;
-        let mut entry = Transaction::new(date, description.into(), Vec::new());
-        while let Some(line) = lines.next_if(|line| line.text.starts_with(' ')) {
-            entry.postings.push(line.posting()?);
-        }
-        transactions.push(entry);
+            .ok_or_else(|| line.error("expected DATE DESCRIPTION"))?;
+        transactions.push(Transaction {
+            date: date
+                .parse()
+                .map_err(|_| line.error(format!("invalid date `{date}`")))?,
+            description: description.into(),
+            postings: Vec::new(),
+            comments: std::mem::take(&mut comments),
+            inline_comment,
+        });
     }
     Ok(transactions)
 }
@@ -194,7 +226,7 @@ fn parse_recurring(section: Source) -> Result<Vec<RecurringTransaction>, String>
                         .map_err(|_| line.error("invalid recurring next date"))?,
                 );
             } else {
-                postings.push(line.posting()?);
+                postings.push(line.posting(None)?);
             }
         }
         templates.push(RecurringTransaction {

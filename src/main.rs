@@ -200,6 +200,7 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
             let posting = |account, amount| Posting {
                 account: journal.resolve_account(account).into(),
                 amount,
+                inline_comment: None,
             };
             let postings = vec![
                 posting(&from_account, -amount),
@@ -242,7 +243,11 @@ fn parse_split_postings(values: Vec<String>) -> Result<Vec<Posting>, String> {
         let amount = value
             .parse()
             .map_err(|_| format!("invalid amount `{value}` for account `{account}`"))?;
-        postings.push(Posting { account, amount });
+        postings.push(Posting {
+            account,
+            amount,
+            inline_comment: None,
+        });
     }
     Ok(postings)
 }

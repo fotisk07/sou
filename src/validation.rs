@@ -32,14 +32,17 @@ impl std::fmt::Display for ValidationError {
             Self::AliasConflict(name) => write!(f, "alias `{name}` conflicts with an account name"),
             Self::InvalidAccountName(name) => write!(
                 f,
-                "invalid account name `{name}`: names must be nonempty and contain no whitespace, slashes, colons, or brackets"
+                "invalid account name `{name}`: names must be nonempty and contain no whitespace, slashes, colons, brackets, or #"
             ),
             Self::Unbalanced(description) => {
                 write!(f, "unbalanced transaction `{description}`")
             }
             Self::NotEnoughPostings => write!(f, "transaction needs at least two postings"),
             Self::InvalidDescription => {
-                write!(f, "description must be nonempty and contain no line breaks")
+                write!(
+                    f,
+                    "description must be nonempty and contain no line breaks or #"
+                )
             }
             Self::TooManyDecimalPlaces(account) => {
                 write!(
@@ -83,7 +86,7 @@ fn validate_postings(
     description: &str,
     postings: &[Posting],
 ) -> Result<(), ValidationError> {
-    if description.trim().is_empty() || description.contains(['\n', '\r']) {
+    if description.trim().is_empty() || description.contains(['\n', '\r', '#']) {
         return Err(ValidationError::InvalidDescription);
     }
     let mut balance = Decimal::ZERO;
@@ -110,7 +113,7 @@ fn validate_postings(
 pub fn valid_label(value: &str) -> bool {
     !value
         .chars()
-        .any(|c| c.is_control() || matches!(c, '[' | ']'))
+        .any(|c| c.is_control() || matches!(c, '[' | ']' | '#'))
 }
 
 pub fn validate_currency(currency: &str) -> Result<(), &'static str> {
@@ -124,7 +127,7 @@ pub fn validate_metadata(metadata: &JournalMetadata) -> Result<(), String> {
     let label = |field, value: &str| {
         if value.trim().is_empty() || !valid_label(value) {
             return Err(format!(
-                "journal {field} must be nonempty and contain no control characters or brackets"
+                "journal {field} must be nonempty and contain no control characters, brackets, or #"
             ));
         }
         Ok(())
@@ -145,9 +148,9 @@ pub fn validate_account_path(path: &str) -> Result<(), ValidationError> {
 
 fn validate_account_name(name: &str) -> Result<(), ValidationError> {
     if name.is_empty()
-        || name
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | ':' | '[' | ']'))
+        || name.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | ':' | '[' | ']' | '#')
+        })
     {
         return Err(ValidationError::InvalidAccountName(name.to_string()));
     }
@@ -208,14 +211,17 @@ mod tests {
                 Posting {
                     account: "Assets".into(),
                     amount: Decimal::new(-1234, 2),
+                    inline_comment: None,
                 },
                 Posting {
                     account: "Expenses".into(),
                     amount: Decimal::new(1000, 2),
+                    inline_comment: None,
                 },
                 Posting {
                     account: "Expenses".into(),
                     amount: Decimal::new(234, 2),
+                    inline_comment: None,
                 },
             ],
         );

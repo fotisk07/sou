@@ -125,7 +125,7 @@ fn loaded_metadata_uses_the_same_name_validation_as_init() {
         assert_invalid_journal(
             &path,
             &contents.replace("name: Test", &format!("name: {name}")),
-            "journal name must be nonempty and contain no control characters or brackets",
+            "journal name must be nonempty and contain no control characters, brackets, or #",
         );
         let output = Command::new(env!("CARGO_BIN_EXE_sou"))
             .arg("-j")
@@ -197,6 +197,51 @@ fn ledger_alias_matches_canonical_account_report() {
     assert_eq!(report, run(&["ledger", "Assets/Bank", "--year"]));
     assert!(report.starts_with("Ledger | Assets/Bank |"));
     assert!(report.contains("Meal"));
+}
+
+#[test]
+fn comments_follow_transactions_through_sort_and_rewrite() {
+    let (_directory, path) = journal_file();
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let later = "# Dinner\n# Receipt #42\n2024-02-01 Meal # Shared\n  Assets/Bank  -10.00 # Card\n  Expenses/Food  10.00 # Tip included\n";
+    let earlier = "2024-01-01 Coffee\n  Assets/Bank  -2.00\n  Expenses/Food  2.00\n";
+    std::fs::write(&path, format!("{journal}{later}{earlier}")).unwrap();
+    for args in [&["sort"][..], &["add", "Assets/Cash"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sou"))
+            .arg("-j")
+            .arg(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.ends_with(&format!("{earlier}\n{later}")), "{saved}");
+    }
+}
+
+#[test]
+fn misplaced_comments_are_rejected_without_rewriting() {
+    let (_directory, path) = journal_file();
+    let journal = std::fs::read_to_string(&path).unwrap();
+    assert_invalid_journal(
+        &path,
+        &format!("# Note\n{journal}"),
+        "only allowed in [TRANSACTIONS]",
+    );
+    assert_invalid_journal(
+        &path,
+        &format!("{journal}# Orphan\n"),
+        "must precede a transaction",
+    );
+    assert_invalid_journal(
+        &path,
+        &format!("{journal}2024-01-01 Meal\n  Assets/Bank -10\n  # Tip\n  Expenses/Food 10\n"),
+        "cannot interrupt postings",
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ For everyday commands, see the [usage guide](usage.md). For an introduction to S
 
 ## Complete example
 
-This example can be saved as `journal.sou` and validated with `sou check`. The journal format does not support comments, so explanations follow the example.
+This example can be saved as `journal.sou` and validated with `sou check`.
 
 ```text
 [JOURNAL]
@@ -137,7 +137,7 @@ A transaction begins with an unindented date and description, followed by at lea
   Expenses/Food  10.00
 ```
 
-Each posting contains a full account path and a signed decimal amount. Use a decimal point, without thousands separators, currency symbols, or trailing annotations. Amounts must be representable with at most two decimal places.
+Each posting contains a full account path and a signed decimal amount. Use a decimal point, without thousands separators or currency symbols. Amounts must be representable with at most two decimal places.
 
 Every transaction must sum to exactly zero. Descriptions must be nonempty and fit on one line.
 
@@ -154,6 +154,21 @@ The signs follow debit/credit accounting, not a universal positive-means-more ru
 For `sou post AMOUNT FROM TO DESCRIPTION`, Sou writes a negative posting to `FROM` and a positive posting to `TO` when the amount is positive. A negative amount reverses that direction.
 
 Report presentation may differ from these raw posting signs; for example, earned income is credited in the journal.
+
+## Comments
+
+Use `#` only in `[TRANSACTIONS]`. The first `#` starts a comment that runs to the end of the line.
+
+```text
+# Receipt #42
+2026-03-15 Dinner # Shared with friends
+  Assets/Bank  -50.00 # Paid by card
+  Expenses/Food  50.00
+```
+
+Standalone comments belong to the next transaction. Inline comments stay with their transaction header or posting. Both survive rewrites and move with the transaction during `sou sort`. Standalone comments cannot interrupt postings or follow the last transaction.
+
+`#` is reserved: it cannot be part of a name, alias, or description. If an older journal uses `#` in a transaction description, the text after it now counts as a comment.
 
 ## Aliases
 
@@ -214,6 +229,6 @@ See the [recurring-postings workflow](usage.md#recurring-postings) for commands 
 
 Validation checks structural and accounting constraints, including known accounts, dates within the journal year, precision, and balanced transactions. It does not prove that the amounts, categories, or completeness of your records are correct.
 
-Commands that write the journal serialize the whole file in Sou's standard format. Custom spacing may be normalized. Keep explanatory notes outside the journal or in transaction descriptions.
+Commands that write the journal serialize the whole file in Sou's standard format. Custom spacing may be normalized.
 
 Run `sou sort` if you want transactions ordered by date after editing.

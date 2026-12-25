@@ -3,9 +3,17 @@ use std::io::{self, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+fn end_line(out: &mut impl Write, comment: Option<&str>) -> io::Result<()> {
+    if let Some(text) = comment {
+        write!(out, " # {text}")?;
+    }
+    writeln!(out)
+}
+
 fn write_postings(out: &mut impl Write, postings: &[Posting]) -> io::Result<()> {
     for posting in postings {
-        writeln!(out, "  {}  {:.2}", posting.account, posting.amount)?;
+        write!(out, "  {}  {:.2}", posting.account, posting.amount)?;
+        end_line(out, posting.inline_comment.as_deref())?;
     }
     Ok(())
 }
@@ -45,7 +53,11 @@ fn write_contents(out: &mut impl Write, journal: &Journal) -> io::Result<()> {
         if index > 0 {
             writeln!(out)?;
         }
-        writeln!(out, "{} {}", entry.date, entry.description)?;
+        for comment in &entry.comments {
+            writeln!(out, "# {comment}")?;
+        }
+        write!(out, "{} {}", entry.date, entry.description)?;
+        end_line(out, entry.inline_comment.as_deref())?;
         write_postings(out, &entry.postings)?;
     }
     Ok(())

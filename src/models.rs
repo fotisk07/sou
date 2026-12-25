@@ -83,6 +83,7 @@ pub fn account_in_subtree(account: &str, root: &str) -> bool {
 pub struct Posting {
     pub account: String,
     pub amount: Decimal,
+    pub inline_comment: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -90,13 +91,18 @@ pub struct Transaction {
     pub date: Date,
     pub description: String,
     pub postings: Vec<Posting>,
+    pub comments: Vec<String>,
+    pub inline_comment: Option<String>,
 }
+
 impl Transaction {
     pub fn new(date: Date, description: String, postings: Vec<Posting>) -> Self {
         Self {
             date,
             description,
             postings,
+            comments: Vec::new(),
+            inline_comment: None,
         }
     }
 }
