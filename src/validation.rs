@@ -1,7 +1,4 @@
-use crate::models::{
-    CashFlowRole, Journal, JournalMetadata, Posting, RecurringTransaction, Transaction,
-    account_in_subtree,
-};
+use crate::models::{Journal, JournalMetadata, Posting, RecurringTransaction, Transaction};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 
@@ -12,8 +9,6 @@ pub enum ValidationError {
     InvalidAlias(String),
     DuplicateAlias(String),
     AliasConflict(String),
-    CashFlowOverlap(String, String),
-    InvalidCashFlow(String),
     Unbalanced(String),
     NotEnoughPostings,
     InvalidDescription,
@@ -32,11 +27,6 @@ impl std::fmt::Display for ValidationError {
                 write!(f, "recurring next date cannot precede its start date")
             }
             Self::UnknownAccount(account) => write!(f, "unknown account `{account}`"),
-            Self::InvalidCashFlow(message) => write!(f, "invalid cash-flow override: {message}"),
-            Self::CashFlowOverlap(account, other) => write!(
-                f,
-                "overlapping cash-flow mappings `{account}` and `{other}`; map each account subtree only once"
-            ),
             Self::InvalidAlias(name) => write!(f, "invalid alias `{name}`"),
             Self::DuplicateAlias(name) => write!(f, "duplicate alias `{name}`"),
             Self::AliasConflict(name) => write!(f, "alias `{name}` conflicts with an account name"),
@@ -67,42 +57,6 @@ pub fn validate_transaction(
 ) -> Result<(), ValidationError> {
     validate_date(transaction.date, journal.metadata.year)?;
     validate_postings(journal, &transaction.description, &transaction.postings)?;
-    if !transaction.cashflow.is_empty() {
-        let invalid = |reason: String| {
-            ValidationError::InvalidCashFlow(format!(
-                "{} {}: {reason}",
-                transaction.date, transaction.description
-            ))
-        };
-        if !journal.has_cash_mapping() {
-            return Err(invalid(
-                "add [CASHFLOW] with at least one cash = ACCOUNT mapping before using overrides"
-                    .into(),
-            ));
-        }
-        let mut total = Decimal::ZERO;
-        for annotation in &transaction.cashflow {
-            if matches!(annotation.role, CashFlowRole::Cash | CashFlowRole::Opening)
-                || annotation.amount.normalize().scale() > 2
-            {
-                return Err(invalid(
-                    "use an activity role and an amount with at most two decimal places".into(),
-                ));
-            }
-            total += annotation.amount;
-        }
-        let movement: Decimal = transaction
-            .postings
-            .iter()
-            .filter(|posting| journal.cashflow_role(&posting.account) == Some(CashFlowRole::Cash))
-            .map(|posting| posting.amount)
-            .sum();
-        if total != movement {
-            return Err(invalid(format!(
-                "breakdown totals {total:.2}, but configured cash changes by {movement:.2}; supply the whole transaction's breakdown"
-            )));
-        }
-    }
     Ok(())
 }
 
@@ -223,22 +177,6 @@ pub fn validate_journal(journal: &Journal) -> Result<(), ValidationError> {
         }
         if journal.accounts.find_account(&alias.account).is_none() {
             return Err(ValidationError::UnknownAccount(alias.account.clone()));
-        }
-    }
-
-    for (index, mapping) in journal.cashflow.iter().enumerate() {
-        if journal.accounts.find_account(&mapping.account).is_none() {
-            return Err(ValidationError::UnknownAccount(mapping.account.clone()));
-        }
-        for other in &journal.cashflow[..index] {
-            if account_in_subtree(&mapping.account, &other.account)
-                || account_in_subtree(&other.account, &mapping.account)
-            {
-                return Err(ValidationError::CashFlowOverlap(
-                    mapping.account.clone(),
-                    other.account.clone(),
-                ));
-            }
         }
     }
 

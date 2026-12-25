@@ -1,7 +1,7 @@
 use crate::{
     completion,
     dates::{DateRequest, PeriodBreakdown, PeriodShortcut},
-    models::{CashFlowOverride, RecurrenceFrequency},
+    models::RecurrenceFrequency,
     output::ReportFormat,
 };
 use clap::{Args, Parser, Subcommand};
@@ -64,16 +64,6 @@ pub(crate) enum Commands {
         /// Account levels; 0 = totals only.
         #[arg(long, default_value_t = 1, display_order = 52)]
         depth: usize,
-    },
-    /// Show cash movements, excluding configured opening-balance transactions.
-    #[command(
-        after_help = "Default: current month; other journal years: all dates. Requires [CASHFLOW] account mappings."
-    )]
-    Cf {
-        #[command(flatten)]
-        period: PeriodArgs,
-        #[command(flatten)]
-        report: ReportArgs,
     },
     /// Show the balance sheet.
     #[command(
@@ -154,9 +144,6 @@ pub(crate) enum Commands {
 
 #[derive(Args)]
 pub(crate) struct PostingArgs {
-    /// Complete cash-flow breakdown; repeat for multiple sections.
-    #[arg(long, value_name = "SECTION=AMOUNT")]
-    pub cashflow: Vec<CashFlowOverride>,
     /// Posting date in the journal year.
     #[arg(short, long, value_name = "DD-MM", default_value_t = Zoned::now().date().strftime("%d-%m").to_string())]
     pub date: String,

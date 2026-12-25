@@ -53,13 +53,11 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
         let journal = Journal {
             sections: OptionalSections {
                 aliases: true,
-                cashflow: true,
                 recurring: true,
             },
             metadata,
             accounts: Accounts::new(),
             aliases: Vec::new(),
-            cashflow: Vec::new(),
             transactions: Vec::new(),
             recurring_transactions: Vec::new(),
         };
@@ -96,14 +94,6 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
                 None => vec![("Amount".into(), queries::pnl(&journal, range))],
             };
             return output::statement(&columns, &journal.metadata, depth, report.format);
-        }
-        Cf { period, report } => {
-            let range = period.request().resolve(year, today)?;
-            let columns = match report.breakdown() {
-                Some(by) => queries::cf_breakdown(&journal, range, by)?,
-                None => vec![("Amount".into(), queries::cf(&journal, range)?)],
-            };
-            return output::cf(&columns, &journal.metadata, report.format);
         }
         Bs {
             date,
@@ -216,8 +206,7 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
                 posting(&to_account, amount),
             ];
             let date = dates::parse_date(year, &options.date)?;
-            let mut entry = Transaction::new(date, description.join(" "), postings);
-            entry.cashflow = options.cashflow;
+            let entry = Transaction::new(date, description.join(" "), postings);
             record(&mut journal, entry)?;
             None
         }
@@ -227,8 +216,7 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
             options,
         } => {
             let date = dates::parse_date(year, &options.date)?;
-            let mut entry = Transaction::new(date, description, parse_split_postings(postings)?);
-            entry.cashflow = options.cashflow;
+            let entry = Transaction::new(date, description, parse_split_postings(postings)?);
             record(&mut journal, entry)?;
             None
         }

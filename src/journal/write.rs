@@ -28,15 +28,6 @@ fn write_contents(out: &mut impl Write, journal: &Journal) -> io::Result<()> {
             writeln!(out, "{} = {}", alias.name, alias.account)?;
         }
     }
-    if journal.sections.cashflow {
-        writeln!(out, "\n[CASHFLOW]")?;
-        if !journal.cashflow.is_empty() {
-            writeln!(out)?;
-        }
-        for mapping in &journal.cashflow {
-            writeln!(out, "{} = {}", mapping.role, mapping.account)?;
-        }
-    }
     if journal.sections.recurring {
         writeln!(out, "\n[RECURRING]")?;
         for template in &journal.recurring_transactions {
@@ -55,13 +46,6 @@ fn write_contents(out: &mut impl Write, journal: &Journal) -> io::Result<()> {
             writeln!(out)?;
         }
         writeln!(out, "{} {}", entry.date, entry.description)?;
-        for annotation in &entry.cashflow {
-            writeln!(
-                out,
-                "  ; cashflow: {} {:.2}",
-                annotation.role, annotation.amount
-            )?;
-        }
         write_postings(out, &entry.postings)?;
     }
     Ok(())

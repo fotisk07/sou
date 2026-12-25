@@ -7,7 +7,7 @@ pub use text::{format_ledger, format_recurring};
 
 use crate::{
     models::JournalMetadata,
-    queries::{AccountReport, CF_ACTIVITIES, CfReport, Statement},
+    queries::{AccountReport, Statement},
 };
 use rust_decimal::Decimal;
 use std::io::{IsTerminal, Write};
@@ -170,41 +170,6 @@ pub fn statement(
         rows,
     };
     render(&report, metadata, depth, format)
-}
-
-pub fn cf(
-    columns: &[(String, CfReport)],
-    metadata: &JournalMetadata,
-    format: ReportFormat,
-) -> Result<Option<String>, String> {
-    let range = columns
-        .last()
-        .expect("at least one cash-flow column")
-        .1
-        .range;
-    let mut rows = Vec::new();
-    for (index, (_, name)) in CF_ACTIVITIES.iter().enumerate() {
-        if columns.iter().any(|(_, report)| report.active[index]) {
-            let amounts = columns.iter().map(|(_, report)| report.amounts[index]);
-            rows.push(ReportRow::root(name, RowKind::Subtotal, amounts));
-        }
-    }
-    let totals = columns
-        .iter()
-        .map(|(_, report)| report.amounts.iter().sum());
-    rows.push(ReportRow::root(
-        "Net change in cash",
-        RowKind::Result,
-        totals,
-    ));
-    let report = Report {
-        title: "Cash Flow Statement",
-        period: text::format_period(range, metadata.year),
-        columns: columns.iter().map(|(label, _)| label.clone()).collect(),
-        has_total_column: columns.len() > 1,
-        rows,
-    };
-    render(&report, metadata, 0, format)
 }
 
 fn render(

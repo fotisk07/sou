@@ -1,6 +1,6 @@
 use crate::models::{
-    Account, AccountAlias, Accounts, CashFlowMapping, CashFlowOverride, Journal, JournalMetadata,
-    OptionalSections, Posting, RecurringTransaction, Transaction,
+    Account, AccountAlias, Accounts, Journal, JournalMetadata, OptionalSections, Posting,
+    RecurringTransaction, Transaction,
 };
 use crate::validation::{valid_label, validate_currency};
 use std::{collections::HashSet, fmt::Display};
@@ -80,16 +80,13 @@ pub fn parse_journal(text: &str) -> Result<Journal, String> {
     let (_, metadata) = header.required("[JOURNAL]")?;
     let (body, transactions) = body.required("[TRANSACTIONS]")?;
     let (body, recurring) = body.split("[RECURRING]");
-    let (body, cashflow) = body.split("[CASHFLOW]");
     let (accounts, aliases) = body.split("[ALIASES]");
     let sections = OptionalSections {
         aliases: aliases.is_some(),
-        cashflow: cashflow.is_some(),
         recurring: recurring.is_some(),
     };
     Ok(Journal {
         sections,
-        cashflow: parse_cashflow(cashflow.unwrap_or_default())?,
         accounts: parse_accounts(accounts)?,
         aliases: parse_aliases(aliases.unwrap_or_default())?,
         transactions: parse_transactions(transactions)?,
@@ -134,22 +131,6 @@ fn parse_accounts(section: Source) -> Result<Accounts, String> {
     Ok(accounts)
 }
 
-fn parse_cashflow(section: Source) -> Result<Vec<CashFlowMapping>, String> {
-    let mut mappings = Vec::new();
-    for line in section.lines() {
-        let (role, account) = line.pair('=', "ROLE = ACCOUNT in [CASHFLOW]")?;
-        let role = role.parse().map_err(|e: String| line.error(e))?;
-        if account.is_empty() {
-            return Err(line.error("cash-flow mapping needs an account path; omit unused roles instead of leaving them blank"));
-        }
-        mappings.push(CashFlowMapping {
-            role,
-            account: account.into(),
-        });
-    }
-    Ok(mappings)
-}
-
 fn parse_aliases(section: Source) -> Result<Vec<AccountAlias>, String> {
     let mut aliases = Vec::new();
     for line in section.lines() {
@@ -175,18 +156,7 @@ fn parse_transactions(section: Source) -> Result<Vec<Transaction>, String> {
             .map_err(|_| header.error(format!("invalid date `{date}`")))?;
         let mut entry = Transaction::new(date, description.into(), Vec::new());
         while let Some(line) = lines.next_if(|line| line.text.starts_with(' ')) {
-            if let Some(value) = line.text.trim().strip_prefix("; cashflow:") {
-                let mut parts = value.split_whitespace();
-                let (Some(role), Some(amount), None) = (parts.next(), parts.next(), parts.next())
-                else {
-                    return Err(line.error("expected ; cashflow: SECTION AMOUNT"));
-                };
-                entry
-                    .cashflow
-                    .push(CashFlowOverride::parse(role, amount).map_err(|e| line.error(e))?);
-            } else {
-                entry.postings.push(line.posting()?);
-            }
+            entry.postings.push(line.posting()?);
         }
         transactions.push(entry);
     }
