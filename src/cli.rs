@@ -1,13 +1,10 @@
-use crate::{
-    completion,
-    dates::{DateRequest, PeriodBreakdown, PeriodShortcut},
-    models::RecurrenceFrequency,
-    output::ReportFormat,
-};
+use crate::{completion, output::ReportFormat};
 use clap::{Args, Parser, Subcommand};
 use clap_complete::ArgValueCompleter;
 use jiff::Zoned;
 use rust_decimal::Decimal;
+use sou::dates::{DateRequest, PeriodBreakdown, PeriodShortcut};
+use sou::models::RecurrenceFrequency;
 
 #[derive(Parser)]
 #[command(name = "sou")]

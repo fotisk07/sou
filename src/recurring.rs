@@ -21,7 +21,7 @@ fn next_occurrence(template: &RecurringTransaction, current: Date) -> Result<Dat
     next.map_err(|error| format!("cannot advance recurring date: {error}"))
 }
 
-pub(crate) fn post_due_transactions(journal: &mut Journal, through: Date) -> Result<(), String> {
+pub fn post_due_transactions(journal: &mut Journal, through: Date) -> Result<(), String> {
     if i32::from(through.year()) != journal.metadata.year {
         return Err(format!(
             "posting cutoff {through} is outside journal year {}",

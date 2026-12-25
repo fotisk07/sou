@@ -182,11 +182,7 @@ impl PeriodShortcut {
     }
 }
 
-pub(crate) fn resolve_start_date(
-    year: i32,
-    start: Option<&str>,
-    today: Date,
-) -> Result<Date, String> {
+pub fn resolve_start_date(year: i32, start: Option<&str>, today: Date) -> Result<Date, String> {
     if let Some(start) = start {
         return parse_date(year, start);
     }
@@ -199,7 +195,7 @@ pub(crate) fn resolve_start_date(
     Ok(today)
 }
 
-pub(crate) fn parse_date(year: i32, value: &str) -> Result<Date, String> {
+pub fn parse_date(year: i32, value: &str) -> Result<Date, String> {
     let bytes = value.as_bytes();
     if bytes.len() != 5
         || bytes[2] != b'-'

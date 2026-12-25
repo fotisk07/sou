@@ -1,7 +1,7 @@
 use super::{Report, RowKind};
-use crate::models::JournalMetadata;
 use rust_decimal::prelude::ToPrimitive;
 use rust_xlsxwriter::{Color, Format, FormatBorder, Workbook, XlsxError};
+use sou::models::JournalMetadata;
 
 pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<u8>, XlsxError> {
     let mut workbook = Workbook::new();

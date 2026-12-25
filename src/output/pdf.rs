@@ -1,5 +1,4 @@
 use super::{Report, RowKind, text::format_report_amount};
-use crate::models::JournalMetadata;
 use genpdf::{
     Alignment, Context, Element, Margins, PageDecorator, Position, RenderResult, Size,
     elements::{Break, LinearLayout, Paragraph},
@@ -8,6 +7,7 @@ use genpdf::{
     render::Area,
     style::{Color, Style},
 };
+use sou::models::JournalMetadata;
 
 const FONT_SIZE: u8 = 10;
 const MARGIN: f64 = 20.0;

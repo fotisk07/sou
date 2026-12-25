@@ -5,11 +5,9 @@ mod xlsx;
 
 pub use text::{format_ledger, format_recurring};
 
-use crate::{
-    models::JournalMetadata,
-    queries::{AccountReport, Statement},
-};
 use rust_decimal::Decimal;
+use sou::models::JournalMetadata;
+use sou::queries::{AccountReport, Statement};
 use std::io::{IsTerminal, Write};
 
 #[derive(Clone, Copy, clap::ValueEnum, Default)]

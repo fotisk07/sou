@@ -1,23 +1,18 @@
 mod cli;
 mod completion;
-mod dates;
-mod journal;
-mod models;
 mod output;
-mod queries;
-mod recurring;
-mod validation;
 
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Commands, RecurCommands};
 use jiff::Zoned;
-use models::{
+use sou::models::{
     Account, Accounts, Journal, JournalMetadata, OptionalSections, Posting, RecurringTransaction,
     Transaction,
 };
-use validation::{
+use sou::validation::{
     validate_account_path, validate_metadata, validate_recurring, validate_transaction,
 };
+use sou::{dates, journal, queries, recurring};
 
 fn main() {
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();

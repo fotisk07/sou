@@ -1,5 +1,5 @@
-use crate::{journal::load_journal, models::Account};
 use clap_complete::CompletionCandidate;
+use sou::{journal::load_journal, models::Account};
 use std::ffi::{OsStr, OsString};
 
 pub fn posting_accounts(current: &OsStr) -> Vec<CompletionCandidate> {

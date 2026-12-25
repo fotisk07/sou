@@ -1,9 +1,9 @@
 use super::{Report, RowKind};
-use crate::dates::DateRange;
-use crate::models::RecurringTransaction;
-use crate::queries::LedgerReport;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
+use sou::dates::DateRange;
+use sou::models::RecurringTransaction;
+use sou::queries::LedgerReport;
 use tabled::{
     builder::Builder,
     settings::{
