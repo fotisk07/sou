@@ -88,13 +88,12 @@ pub fn pnl_breakdown(
     range: DateRange,
     breakdown: PeriodBreakdown,
 ) -> Result<Vec<(String, PnlReport)>, String> {
-    let columns: Vec<_> = breakdown
+    Ok(breakdown
         .periods(range, journal.metadata.year)?
         .into_iter()
         .chain([("Total".into(), range)])
         .map(|(label, period)| (label, account_report(journal, period, Statement::Pnl, true)))
-        .collect();
-    Ok(columns)
+        .collect())
 }
 
 fn account_balances(
@@ -149,17 +148,15 @@ pub fn bs_breakdown(
     range: DateRange,
     breakdown: PeriodBreakdown,
 ) -> Result<Vec<(String, BsReport)>, String> {
-    breakdown
+    Ok(breakdown
         .periods(range, journal.metadata.year)?
         .into_iter()
         .map(|(_, period)| {
             let cutoff = period.to.expect("periods have an end date");
-            Ok((
-                cutoff.strftime("%d %b %Y").to_string(),
-                account_report(journal, period, Statement::Bs, true),
-            ))
+            let report = account_report(journal, period, Statement::Bs, true);
+            (cutoff.strftime("%d %b %Y").to_string(), report)
         })
-        .collect()
+        .collect())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -189,13 +186,12 @@ fn account_report(
 
 /// The initial balance entry establishes the journal's opening, before ordinary activity.
 pub fn opening_date(journal: &Journal) -> Option<Date> {
+    let first = journal.transactions.iter().map(|t| t.date).min()?;
     journal
         .transactions
         .iter()
-        .filter(|t| is_opening(t))
-        .map(|t| t.date)
-        .min()
-        .filter(|date| journal.transactions.iter().all(|t| t.date >= *date))
+        .any(|t| t.date == first && is_opening(t))
+        .then_some(first)
 }
 
 fn is_opening(transaction: &Transaction) -> bool {
@@ -206,21 +202,15 @@ fn is_opening(transaction: &Transaction) -> bool {
 }
 
 pub fn opening_bs(journal: &Journal, start: Date) -> BsReport {
-    let initial = opening_date(journal) == Some(start);
-    let entries = journal
-        .transactions
-        .iter()
-        .filter(|t| t.date < start || (initial && t.date == start && is_opening(t)));
-    summarize(
-        journal,
-        DateRange {
-            from: None,
-            to: Some(start),
-        },
-        Statement::Bs,
-        true,
-        entries,
-    )
+    let range = DateRange {
+        from: None,
+        to: Some(start),
+    };
+    let initial = journal.transactions.iter().all(|t| t.date >= start);
+    let entries = range
+        .transactions(journal)
+        .filter(|t| t.date < start || (initial && is_opening(t)));
+    summarize(journal, range, Statement::Bs, true, entries)
 }
 
 fn summarize<'a>(

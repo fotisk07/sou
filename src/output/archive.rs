@@ -36,49 +36,45 @@ pub fn archive(
         ),
         None => (PeriodShortcut::Year, PeriodBreakdown::Quarter, "FY".into()),
     };
-    let heading = if quarter.is_some() { &suffix } else { "Annual" };
+    let mut label = format!("{year}-{suffix}");
+    let dir = Path::new(path).with_file_name("05_Reports");
+    let file = dir.join(format!("{label}_financial-report.pdf"));
+
     let mut range = DateRequest {
         shortcut: Some(shortcut),
         ..Default::default()
     }
     .resolve(year, today)?;
-    let mut start = range.from.unwrap();
-    let end = range.to.unwrap();
-    if let Some(first) = queries::opening_date(journal) {
-        start = start.max(first);
-    }
-    let cutoff = end.min(today);
-    if start > cutoff {
+    let start = range
+        .from
+        .max(queries::opening_date(journal))
+        .expect("quarter or year start");
+    let end = range.to.expect("quarter or year end").min(today);
+    if start > end {
         return Err("report period is in the future or before the journal opens".into());
     }
-    let mut label = format!("{year}-{suffix}");
-    if range.from != Some(start) || end != cutoff {
+    if range.from != Some(start) || range.to != Some(end) {
         label.push_str(" / Partial period");
+        range.from = Some(start);
+        range.to = Some(end);
     }
-    range.from = Some(start);
-    range.to = Some(cutoff);
+
     let pnl = queries::pnl_breakdown(journal, range, by)?;
     let mut bs = queries::bs_breakdown(journal, range, by)?;
-    bs.insert(
-        0,
-        (
-            format!("Opening\n{}", start.strftime("%d %b %Y")),
-            queries::opening_bs(journal, start),
-        ),
-    );
+    let opening = format!("Opening\n{}", start.strftime("%d %b %Y"));
+    bs.insert(0, (opening, queries::opening_bs(journal, start)));
     let mut income = build_report(&pnl, metadata, 1);
     income.title = "Income statement";
     let mut balance = build_report(&bs, metadata, 2);
     balance.title = "Balance sheet";
 
-    let dir = Path::new(path).with_file_name("05_Reports");
+    let heading = if quarter.is_some() { &suffix } else { "Annual" };
     let notes = match fs::read_to_string(dir.join("report_notes.md")) {
         Ok(text) => section(&text, heading),
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("failed reading report_notes.md: {e}")),
     };
     let bytes = pdf::document(&[income, balance], metadata, &label, &notes)?;
-    let file = dir.join(format!("{year}-{suffix}_financial-report.pdf"));
     save(&file, &bytes).map_err(|e| format!("failed saving {}: {e}", file.display()))?;
     Ok(file)
 }

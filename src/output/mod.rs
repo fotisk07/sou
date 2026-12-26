@@ -1,9 +1,9 @@
 mod archive;
-pub use archive::archive;
 mod pdf;
 mod text;
 mod xlsx;
 
+pub use archive::archive;
 pub use text::{format_ledger, format_recurring};
 
 use rust_decimal::Decimal;
@@ -23,29 +23,29 @@ pub(crate) enum ReportFormat {
 enum RowKind {
     Account,
     Subtotal,
-    Direct,
+    Heading,
     Result,
 }
 
-struct ReportRow {
+struct ReportRow<T = Decimal> {
     name: String,
     depth: usize,
     kind: RowKind,
-    amounts: Vec<Decimal>,
+    amounts: Vec<T>,
 }
 
 impl ReportRow {
-    // Display equity as a heading only: its balance closes the report as Net Worth.
-    fn heading_only(&self) -> bool {
+    // Equity's balance closes the report as Net Worth, so only show its heading.
+    fn is_equity(&self) -> bool {
         self.depth == 0 && self.name == "Equity"
     }
 
-    fn root(name: &str, kind: RowKind, amounts: impl Iterator<Item = Decimal>) -> Self {
+    fn result(name: &str, amounts: Vec<Decimal>) -> Self {
         Self {
             name: name.into(),
             depth: 0,
-            kind,
-            amounts: amounts.collect(),
+            kind: RowKind::Result,
+            amounts,
         }
     }
 }
@@ -59,62 +59,87 @@ struct Report {
 }
 
 impl Report {
-    // Text and PDF show section totals below their details; exports keep tree order.
     fn sections(&self) -> impl Iterator<Item = (&ReportRow, &[ReportRow])> {
         self.rows
             .chunk_by(|_, next| next.depth > 0)
             .map(|section| (&section[0], &section[1..]))
-            .filter(|(root, children)| !root.heading_only() || !children.is_empty())
+            .filter(|(root, children)| !root.is_equity() || !children.is_empty())
+    }
+
+    // Text and PDF put totals below the details. XLSX keeps the original tree order.
+    fn display_rows(
+        &self,
+        show_empty_headings: bool,
+        format: fn(Decimal) -> String,
+    ) -> Vec<ReportRow<String>> {
+        let mut rows = Vec::new();
+        for (root, children) in self.sections() {
+            if root.kind != RowKind::Result && (show_empty_headings || !children.is_empty()) {
+                rows.push(ReportRow {
+                    name: root.name.to_uppercase(),
+                    depth: 0,
+                    kind: RowKind::Heading,
+                    amounts: Vec::new(),
+                });
+            }
+            let total = (!root.is_equity()).then_some(root);
+            for row in children.iter().chain(total) {
+                let name = if row.depth == 0 && row.kind == RowKind::Subtotal {
+                    format!("Total {}", row.name)
+                } else {
+                    row.name.clone()
+                };
+                rows.push(ReportRow {
+                    name,
+                    depth: row.depth,
+                    kind: row.kind,
+                    amounts: row.amounts.iter().copied().map(format).collect(),
+                });
+            }
+        }
+        rows
     }
 }
 
-// Columns share a preorder account tree. Keep ancestors of active children,
-// even if those children's amounts cancel in every column.
+// Walk the shared preorder tree backwards so we know which parents have active
+// children, even when their balances cancel or the children are collapsed.
 fn select_rows(columns: &[(String, AccountReport)], depth: usize) -> Vec<ReportRow> {
-    let source = &columns[0].1.rows;
-    let values = |index: usize| columns.iter().map(move |(_, report)| &report.rows[index]);
-    let mut kinds = vec![None; source.len()];
-    let mut parents = Vec::new();
-    for (index, row) in source.iter().enumerate() {
-        parents.truncate(row.depth);
-        if row.depth == 0 {
-            kinds[index] = Some(RowKind::Subtotal);
-        } else if values(index).any(|r| !r.amount.is_zero() || !r.direct.is_zero()) {
-            kinds[index] = Some(RowKind::Account);
-            for &parent in &parents {
-                kinds[parent] = Some(RowKind::Subtotal);
-            }
-        }
-        parents.push(index);
-    }
     let mut rows = Vec::new();
-    for (index, row) in source.iter().enumerate() {
-        let Some(mut kind) = kinds[index] else {
+    let mut next_depth = 0;
+    for (index, row) in columns[0].1.rows.iter().enumerate().rev() {
+        let values = || columns.iter().map(|(_, report)| &report.rows[index]);
+        let has_children = next_depth > row.depth;
+        if row.depth > 0
+            && !has_children
+            && values().all(|r| r.amount.is_zero() && r.direct.is_zero())
+        {
             continue;
-        };
+        }
+        next_depth = row.depth;
         if row.depth > depth {
             continue;
         }
-        // A collapsed account shows its full balance without a separate direct row.
-        if row.depth == depth && depth > 0 {
-            kind = RowKind::Account;
+        let expanded = has_children && row.depth < depth;
+        if expanded && row.depth > 0 && values().any(|r| !r.direct.is_zero()) {
+            rows.push(ReportRow {
+                name: "(direct)".into(),
+                depth: row.depth + 1,
+                kind: RowKind::Account,
+                amounts: values().map(|r| r.direct).collect(),
+            });
         }
         rows.push(ReportRow {
             name: row.account.clone(),
             depth: row.depth,
-            kind,
-            amounts: values(index).map(|r| r.amount).collect(),
+            kind: if expanded || row.depth == 0 {
+                RowKind::Subtotal
+            } else {
+                RowKind::Account
+            },
+            amounts: values().map(|r| r.amount).collect(),
         });
-        if row.depth > 0 && kind == RowKind::Subtotal && values(index).any(|r| !r.direct.is_zero())
-        {
-            rows.push(ReportRow {
-                name: "(direct)".into(),
-                depth: row.depth + 1,
-                kind: RowKind::Direct,
-                amounts: values(index).map(|r| r.direct).collect(),
-            });
-        }
     }
+    rows.reverse();
     rows
 }
 
@@ -128,21 +153,20 @@ fn build_report(
     let mut rows = select_rows(columns, depth);
     let (title, period) = match last.statement {
         Statement::Pnl => {
-            let totals = columns.iter().map(|(_, report)| report.net_result);
-            rows.push(ReportRow::root("Net Result", RowKind::Result, totals));
+            let totals = columns
+                .iter()
+                .map(|(_, report)| report.net_result)
+                .collect();
+            rows.push(ReportRow::result("Net Result", totals));
             ("Profit and Loss", text::format_period(range, metadata.year))
         }
         Statement::Bs => {
-            // Equity is already assets less liabilities, including the net result.
             let equity = rows
-                .iter()
-                .find(|row| row.depth == 0 && row.name == "Equity")
+                .iter_mut()
+                .find(|row| row.is_equity())
                 .expect("built-in equity account");
-            rows.push(ReportRow::root(
-                "Net Worth",
-                RowKind::Result,
-                equity.amounts.iter().copied(),
-            ));
+            let net_worth = std::mem::take(&mut equity.amounts);
+            rows.push(ReportRow::result("Net Worth", net_worth));
             let at = range
                 .to
                 .map(|date| date.strftime("%d %b %Y").to_string())

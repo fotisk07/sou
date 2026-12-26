@@ -1,4 +1,4 @@
-use super::{Report, RowKind, text::format_report_amount};
+use super::{Report, ReportRow, RowKind, text::format_report_amount};
 use genpdf::{
     Context, Document, Element, Margins, PageDecorator, Position, RenderResult, Size,
     elements::{Break, PageBreak, Paragraph},
@@ -31,11 +31,7 @@ fn style(size: u8, color: Color) -> Style {
 }
 
 fn width(cache: &FontCache, text: &str, style: Style) -> f64 {
-    style
-        .font_family(cache)
-        .get(style)
-        .str_width(cache, text, style.font_size())
-        .into()
+    style.str_width(cache, text).into()
 }
 
 pub(super) fn document(
@@ -66,16 +62,18 @@ pub(super) fn document(
         .map(|report| Table::new(report, cache, title, &metadata.currency))
         .collect();
     // Never silently omit unsupported characters from an archived statement.
-    for text in [name.as_str(), notes].into_iter().chain(
-        tables
-            .iter()
-            .flat_map(|t| t.rows.iter().map(|row| row.label.as_str())),
-    ) {
-        if let Some(ch) = text.chars().find(|&c| {
-            !c.is_control() && cache.default_font_family().regular.glyph_ids(cache, [c])[0] == 0
-        }) {
-            return Err(format!("PDF font cannot render {ch:?}"));
-        }
+    let face = cache.get_rt_font(cache.default_font_family().regular);
+    let labels = tables
+        .iter()
+        .flat_map(|t| &t.rows)
+        .map(|row| row.name.as_str());
+    if let Some(ch) = [name.as_str(), notes]
+        .into_iter()
+        .chain(labels)
+        .flat_map(str::chars)
+        .find(|&c| !c.is_control() && face.glyph(c).id().0 == 0)
+    {
+        return Err(format!("PDF font cannot render {ch:?}"));
     }
     let numbers = tables
         .iter()
@@ -172,11 +170,29 @@ impl PageDecorator for Page {
     }
 }
 
-struct Row {
-    label: String,
-    depth: usize,
-    amounts: Vec<String>,
-    kind: RowKind,
+fn row_style(row: &ReportRow<String>) -> (Style, f64) {
+    match row.kind {
+        RowKind::Heading => (style(9, GREEN).bold(), 5.0),
+        RowKind::Result => (style(11, GREEN).bold(), 7.0),
+        RowKind::Subtotal if row.depth == 0 => (style(10, INK).bold(), 2.7),
+        _ => (style(10, if row.depth > 1 { MUTED } else { INK }), 2.7),
+    }
+}
+
+// Account names can be a single long word. Split only when the label doesn't fit.
+fn wrap<'a>(cache: &FontCache, font: Style, label: &'a str, limit: f64) -> Vec<&'a str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    if width(cache, label, font) > limit {
+        for (i, ch) in label.char_indices() {
+            if width(cache, &label[start..i + ch.len_utf8()], font) > limit {
+                lines.push(&label[start..i]);
+                start = i;
+            }
+        }
+    }
+    lines.push(&label[start..]);
+    lines
 }
 
 struct Table {
@@ -186,50 +202,19 @@ struct Table {
     currency: String,
     columns: Vec<String>,
     numeric: f64,
-    rows: Vec<Row>,
+    rows: Vec<ReportRow<String>>,
     next: usize,
 }
 
 impl Table {
     fn new(report: &Report, cache: &FontCache, title: Style, currency: &str) -> Self {
-        let mut rows = Vec::new();
-        for (root, children) in report.sections() {
-            if root.kind != RowKind::Result && !children.is_empty() {
-                rows.push(Row {
-                    label: root.name.to_uppercase(),
-                    depth: 0,
-                    amounts: vec![],
-                    kind: RowKind::Account,
-                });
+        let rows = report.display_rows(false, |value| {
+            if value.is_zero() {
+                "–".into()
+            } else {
+                format_report_amount(value)
             }
-            for row in children
-                .iter()
-                .chain((!root.heading_only()).then_some(root))
-            {
-                let label = if row.depth == 0 && row.kind == RowKind::Subtotal {
-                    format!("Total {}", row.name)
-                } else {
-                    row.name.clone()
-                };
-                let amounts = row
-                    .amounts
-                    .iter()
-                    .map(|&v| {
-                        if v.is_zero() {
-                            "–".into()
-                        } else {
-                            format_report_amount(v)
-                        }
-                    })
-                    .collect();
-                rows.push(Row {
-                    label,
-                    depth: row.depth,
-                    amounts,
-                    kind: row.kind,
-                });
-            }
-        }
+        });
         let numeric = report
             .columns
             .iter()
@@ -264,65 +249,34 @@ impl Element for Table {
             .min(36.0)
             .max(self.numeric);
         let account = w - numeric * self.columns.len() as f64;
-        let right = |i: usize| account + numeric * (i + 1) as f64;
+        let print_cell = |i: usize, y, font, text: &str| {
+            let x = account + numeric * (i + 1) as f64 - width(cache, text, font);
+            area.print_str(cache, Position::new(x, y), font, text)
+        };
         area.print_str(cache, Position::new(0, 0), self.title, self.name)?;
         area.print_str(cache, Position::new(0, 12), style(11, MUTED), &self.period)?;
         let mut y = 26.0;
         area.print_str(cache, Position::new(0, y), style(9, MUTED), &self.currency)?;
         for (i, column) in self.columns.iter().enumerate() {
-            let color = if i + 1 == self.columns.len() {
-                GREEN
-            } else {
-                INK
-            };
-            let font = style(9, color).bold();
+            let last = i + 1 == self.columns.len();
+            let font = style(9, if last { GREEN } else { INK }).bold();
             for (j, s) in column.lines().rev().enumerate() {
-                area.print_str(
-                    cache,
-                    Position::new(right(i) - width(cache, s, font), y - 4.0 * j as f64),
-                    font,
-                    s,
-                )?;
+                print_cell(i, y - 4.0 * j as f64, font, s)?;
             }
         }
         y += 6.0;
         rule(&area, y, MUTED);
         let start = self.next;
         while let Some(row) = self.rows.get(self.next) {
-            let heading = row.amounts.is_empty();
+            let heading = row.kind == RowKind::Heading;
             let result = row.kind == RowKind::Result;
-            let subtotal = row.depth == 0 && row.kind == RowKind::Subtotal;
-            let (font, padding) = if heading {
-                (style(9, GREEN).bold(), 5.0)
-            } else if result {
-                (style(11, GREEN).bold(), 7.0)
-            } else if subtotal {
-                (style(10, INK).bold(), 2.7)
-            } else {
-                let color = if row.depth > 1 { MUTED } else { INK };
-                (style(10, color), 2.7)
-            };
+            let (font, padding) = row_style(row);
             let indent = (row.depth as f64 * 4.0).min(account / 3.0);
-            let mut lines = vec![String::new()];
-            for ch in row.label.chars() {
-                let line = lines.last_mut().unwrap();
-                line.push(ch);
-                if width(cache, line, font) > account - indent - 3.0 {
-                    line.pop();
-                    lines.push(ch.to_string());
-                }
-            }
+            let lines = wrap(cache, font, &row.name, account - indent - 3.0);
             let height = 4.2 * lines.len() as f64 + padding;
-            let reserve = if heading
-                || self
-                    .rows
-                    .get(self.next + 1)
-                    .is_some_and(|r| r.kind == RowKind::Result)
-            {
-                12.0
-            } else {
-                0.0
-            };
+            // Keep headings with their first row and the final total with the result.
+            let before_result = self.next + 2 == self.rows.len();
+            let reserve = if heading || before_result { 12.0 } else { 0.0 };
             if y + height + reserve > available {
                 if start == self.next {
                     return Err(Error::new(
@@ -332,16 +286,10 @@ impl Element for Table {
                 }
                 break;
             }
-            if subtotal || result {
-                rule(
-                    &area,
-                    y,
-                    if result {
-                        GREEN
-                    } else {
-                        Color::Rgb(181, 196, 194)
-                    },
-                );
+            if result {
+                rule(&area, y, GREEN);
+            } else if row.depth == 0 && row.kind == RowKind::Subtotal {
+                rule(&area, y, Color::Rgb(181, 196, 194));
             }
             let top = y + if heading || result { 3.0 } else { 1.3 };
             for (i, line) in lines.iter().enumerate() {
@@ -353,17 +301,8 @@ impl Element for Table {
                 )?;
             }
             for (i, value) in row.amounts.iter().enumerate() {
-                let font = if i + 1 == row.amounts.len() && row.depth <= 1 {
-                    font.bold()
-                } else {
-                    font
-                };
-                area.print_str(
-                    cache,
-                    Position::new(right(i) - width(cache, value, font), top),
-                    font,
-                    value,
-                )?;
+                let bold = i + 1 == row.amounts.len() && row.depth <= 1;
+                print_cell(i, top, if bold { font.bold() } else { font }, value)?;
             }
             y += height;
             if result {

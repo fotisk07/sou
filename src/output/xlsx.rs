@@ -45,10 +45,6 @@ pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<
         };
         let label_style = style.clone().set_indent(row.depth.min(250) as u8);
         sheet.write_string_with_format(line, 0, &row.name, &label_style)?;
-        if row.heading_only() {
-            line += 1;
-            continue;
-        }
         let number_style = style
             .clone()
             .set_num_format("#,##0.00;[Red](#,##0.00);\"–\"");

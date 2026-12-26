@@ -106,29 +106,14 @@ pub(super) fn report(report: &Report, depth: usize) -> String {
     let mut header = vec!["Account".to_string()];
     header.extend(report.columns.iter().cloned());
     builder.push_record(header);
-    let mut result_row = 0;
-    for (root, children) in report.sections() {
-        if root.kind == RowKind::Result {
-            result_row = builder.count_records();
-            add_row(&mut builder, root.name.clone(), &root.amounts);
-            continue;
+    for row in report.display_rows(depth > 0, format_report_amount) {
+        if row.kind == RowKind::Heading && builder.count_records() > 1 {
+            builder.push_record([""]);
         }
-        if depth > 0 {
-            if builder.count_records() > 1 {
-                builder.push_record(vec![String::new(); report.columns.len() + 1]);
-            }
-            let mut heading = vec![String::new(); report.columns.len() + 1];
-            heading[0] = root.name.to_uppercase();
-            builder.push_record(heading);
-        }
-        for row in children {
-            let label = format!("{}{}", "  ".repeat(row.depth), row.name);
-            add_row(&mut builder, label, &row.amounts);
-        }
-        if !root.heading_only() {
-            add_row(&mut builder, format!("Total {}", root.name), &root.amounts);
-        }
+        let label = format!("{}{}", "  ".repeat(row.depth), row.name);
+        builder.push_record(std::iter::once(label).chain(row.amounts));
     }
+    let result_row = builder.count_records() - 1;
     let mut table = builder.build();
     let style = Style::blank().horizontals([
         (1, HorizontalLine::new('─').intersection('─')),
@@ -141,12 +126,6 @@ pub(super) fn report(report: &Report, depth: usize) -> String {
     }
     table.with(Modify::new(Columns::new(1..report.columns.len() + 1)).with(Alignment::right()));
     format!("{} | {}\n\n{table}\n", report.title, report.period)
-}
-
-fn add_row(builder: &mut Builder, name: String, amounts: &[Decimal]) {
-    let mut record = vec![name];
-    record.extend(amounts.iter().map(|amount| format_report_amount(*amount)));
-    builder.push_record(record);
 }
 
 pub(super) fn format_period(range: DateRange, year: i32) -> String {
