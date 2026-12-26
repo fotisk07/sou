@@ -56,7 +56,7 @@ Each balance-sheet column is a cumulative balance at its labelled date, not acti
 
 ## Exporting reports
 
-P&L and balance-sheet reports support `--format csv`, `--format xlsx`, and `--format pdf`. The same date filters, account depth, and monthly or quarterly breakdowns apply to exports.
+P&L and balance sheets support `--format text` (default), `--format xlsx`, and `--format pdf`. The same date filters, account depth, and monthly or quarterly breakdowns apply to exports. Balance sheets end with **Net Worth** (assets minus liabilities).
 
 Redirect XLSX and PDF output to files rather than displaying it in the terminal.
 
@@ -85,17 +85,38 @@ sou bs --year --by-quarter --format pdf > bs-quarterly.pdf
 
 PDF reports include embedded fonts, repeated table headers, and page numbers. Wide reports automatically use landscape or A3 paper. Reports reflect the transactions entered; they do not certify that your records are complete.
 
-### CSV
-
-For plain data:
+## Combined financial reports
 
 ```sh
-sou pnl --year --depth 2 --format csv > pnl.csv
-sou pnl --year --by-month --depth 2 --format csv > monthly.csv
-sou bs --to 31-12 --depth 2 --format csv > bs.csv
+sou report --quarter 1
+sou report --year
 ```
 
-CSV includes full account paths, depth, and row type (`account`, `subtotal`, `direct`, or `result`). Subtotals include their children; do not sum all rows together. Amounts are plain decimals without thousands separators.
+These commands write PDFs directly to `05_Reports/` beside the selected journal. For 2026 the examples create `2026-Q1_financial-report.pdf` and `2026-FY_financial-report.pdf`. Running the same command replaces that period’s PDF. No redirection or `--format` is needed.
+
+Quarterly reports show months; annual reports show quarters. The income statement (depth 1) includes a total. The balance sheet (depth 2) shows the opening balance and each closing date. Opening includes earlier transactions and any initial `Equity/OpeningBalances` entries on the journal’s first date, before ordinary activity. Reports starting before that initial balance or ending after today are clipped and marked partial.
+
+Optionally keep one `05_Reports/report_notes.md` per journal year:
+
+```markdown
+# Q1
+
+## Housing
+January rent was paid in December.
+
+# Q2
+
+# Q3
+
+# Q4
+
+# Annual
+
+## Review
+My notes for the year.
+```
+
+Only the matching section appears, starting on a new page after both statements. Use `##` for subheadings, plain text for paragraphs and blank lines for spacing. Other Markdown syntax is printed literally. Missing or empty sections produce no notes page.
 
 ## Recurring postings
 

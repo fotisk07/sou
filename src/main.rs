@@ -108,6 +108,10 @@ fn run(cli: Cli) -> Result<Option<String>, String> {
             };
             return output::statement(&columns, &journal.metadata, depth, report.format);
         }
+        Report { quarter, .. } => {
+            let file = output::archive(&journal, path, quarter, today)?;
+            return Ok(Some(format!("Saved {}.\n", file.display())));
+        }
         Ledger { account, period } => {
             let range = period.request().resolve(year, today)?;
             let account = journal.resolve_account(&account);

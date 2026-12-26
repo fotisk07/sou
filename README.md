@@ -15,7 +15,7 @@ If you don't like using the terminal, or looking for automation, bank syncing an
 
 What Sou gives you:
 - **One local offline file** You can keep a year's worth of your financial life in one human readable file, offline. 
-- **Financial statements.** Organise your money like a business. View reports in the terminal or export them to PDF and other formats.
+- **Financial statements.** View statements in the terminal, export to Excel or PDF, or save a [quarterly or annual PDF with notes](docs/usage.md#combined-financial-reports) using `sou report --quarter 1` or `sou report --year`.
 
 Sou is not a budgeting app, has no graphical dashboard, and won't connect to your bank. The whole point is the offline bare bones CLI. If you prefer to see graphs, or use it like budget app you can build on it ! My gf did exactly that here :
 

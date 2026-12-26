@@ -78,6 +78,16 @@ pub(crate) enum Commands {
         #[arg(long, default_value_t = 1, display_order = 52)]
         depth: usize,
     },
+    /// Save a combined financial PDF in 05_Reports beside the journal.
+    #[command(group(clap::ArgGroup::new("period").required(true).args(["quarter", "year"])))]
+    Report {
+        /// Quarter of the journal year (1-4).
+        #[arg(short, long)]
+        quarter: Option<u8>,
+        /// Annual report.
+        #[arg(long)]
+        year: bool,
+    },
     /// List the account tree.
     #[command(display_order = 1)]
     List,

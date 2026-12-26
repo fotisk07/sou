@@ -45,6 +45,64 @@ fn assert_invalid_journal(path: &std::path::Path, contents: &str, expected_error
 }
 
 #[test]
+fn balance_sheet_ends_with_net_worth_after_debt() {
+    let (_directory, path) = journal_file();
+    let mut contents = std::fs::read_to_string(&path).unwrap();
+    contents.push_str("2024-01-01 Opening\n  Assets/Bank 100\n  Equity -100\n\n2024-01-02 Loan\n  Assets/Bank 30\n  Liabilities -30\n");
+    std::fs::write(&path, contents).unwrap();
+    for depth in ["0", "1"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sou"))
+            .arg("-j")
+            .arg(&path)
+            .args(["bs", "--year", "--depth", depth])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("Total Equity"));
+        assert!(!text.contains("Total Liabilities and Equity"));
+        let last = text.lines().last().unwrap();
+        assert_eq!(
+            last.split_whitespace().collect::<Vec<_>>(),
+            ["Net", "Worth", "100.00"]
+        );
+    }
+}
+
+#[test]
+fn report_writes_beside_journal_and_requires_one_period() {
+    let (dir, path) = journal_file();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sou"))
+            .arg("-j")
+            .arg(&path)
+            .arg("report")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(!run(&[]).status.success());
+    assert!(!run(&["--quarter", "1", "--year"]).status.success());
+    assert!(!run(&["--quarter", "5"]).status.success());
+    let reports = dir.path().join("05_Reports");
+    for (args, tag) in [(&["--quarter", "1"][..], "Q1"), (&["--year"][..], "FY")] {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let pdf = reports.join(format!("2024-{tag}_financial-report.pdf"));
+        assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF-"));
+        std::fs::write(
+            reports.join("report_notes.md"),
+            "# Annual\n## Review\nA good year.",
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn duplicate_account_declarations_are_rejected() {
     let (_directory, path) = journal_file();
     let contents = std::fs::read_to_string(&path).unwrap();

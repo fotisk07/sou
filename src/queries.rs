@@ -1,5 +1,5 @@
 use crate::dates::{DateRange, PeriodBreakdown};
-use crate::models::{Account, Journal, account_in_subtree};
+use crate::models::{Account, Journal, Transaction, account_in_subtree};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -178,8 +178,60 @@ fn account_report(
     if statement == Statement::Bs {
         range.from = None;
     }
+    summarize(
+        journal,
+        range,
+        statement,
+        keep_zero,
+        range.transactions(journal),
+    )
+}
+
+/// The initial balance entry establishes the journal's opening, before ordinary activity.
+pub fn opening_date(journal: &Journal) -> Option<Date> {
+    journal
+        .transactions
+        .iter()
+        .filter(|t| is_opening(t))
+        .map(|t| t.date)
+        .min()
+        .filter(|date| journal.transactions.iter().all(|t| t.date >= *date))
+}
+
+fn is_opening(transaction: &Transaction) -> bool {
+    transaction
+        .postings
+        .iter()
+        .any(|p| account_in_subtree(&p.account, "Equity/OpeningBalances"))
+}
+
+pub fn opening_bs(journal: &Journal, start: Date) -> BsReport {
+    let initial = opening_date(journal) == Some(start);
+    let entries = journal
+        .transactions
+        .iter()
+        .filter(|t| t.date < start || (initial && t.date == start && is_opening(t)));
+    summarize(
+        journal,
+        DateRange {
+            from: None,
+            to: Some(start),
+        },
+        Statement::Bs,
+        true,
+        entries,
+    )
+}
+
+fn summarize<'a>(
+    journal: &Journal,
+    range: DateRange,
+    statement: Statement,
+    keep_zero: bool,
+    entries: impl Iterator<Item = &'a Transaction>,
+) -> AccountReport {
     let mut balances = HashMap::new();
-    for posting in range.transactions(journal).flat_map(|t| &t.postings) {
+    for posting in entries.flat_map(|t| &t.postings) {
         *balances
             .entry(posting.account.as_str())
             .or_insert(Decimal::ZERO) += posting.amount;
@@ -233,12 +285,28 @@ mod tests {
         let journal = parse_journal(&format!(
             "[JOURNAL]\nname: Tests\nauthor:\nyear: 2024\ncurrency: EUR\n\
              [ACCOUNTS]\nAssets\n  Bank\n    Checking\n  BankOther\n\
-             Liabilities\n  Loan\nEquity\n  Capital\nIncome\n  Sales\n\
+             Liabilities\n  Loan\nEquity\n  Capital\n  OpeningBalances\nIncome\n  Sales\n\
              Expenses\n  Food\n[TRANSACTIONS]\n{transactions}"
         ))
         .unwrap();
         validate_journal(&journal).unwrap();
         journal
+    }
+
+    #[test]
+    fn opening_precedes_activity_on_the_first_day_of_each_period() {
+        let journal = journal(
+            "2024-02-01 Opening\n  Assets/Bank 1000\n  Equity/OpeningBalances -1000\n\
+             2024-02-01 Income\n  Assets/Bank 100\n  Income/Sales -100\n\
+             2024-04-01 Expense\n  Assets/Bank -50\n  Expenses/Food 50\n",
+        );
+        let start = opening_date(&journal).unwrap();
+        assert_eq!(start.to_string(), "2024-02-01");
+        let first = opening_bs(&journal, start);
+        let second = opening_bs(&journal, "2024-04-01".parse().unwrap());
+        assert_eq!(first.rows[0].amount, Decimal::from(1000));
+        assert_eq!(second.rows[0].amount, Decimal::from(1100));
+        assert_eq!(second.net_result, Decimal::from(100));
     }
 
     #[test]

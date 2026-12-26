@@ -31,7 +31,10 @@ pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<
         sheet.write_string_with_format(3, col as u16 + 1, label, &header)?;
     }
     let mut line = 4;
-    for (index, row) in report.rows.iter().enumerate() {
+    let rows = report
+        .sections()
+        .flat_map(|(root, children)| std::iter::once(root).chain(children));
+    for (index, row) in rows.enumerate() {
         if row.depth == 0 && index > 0 {
             line += 1;
         }
@@ -42,6 +45,10 @@ pub(super) fn report(report: &Report, metadata: &JournalMetadata) -> Result<Vec<
         };
         let label_style = style.clone().set_indent(row.depth.min(250) as u8);
         sheet.write_string_with_format(line, 0, &row.name, &label_style)?;
+        if row.heading_only() {
+            line += 1;
+            continue;
+        }
         let number_style = style
             .clone()
             .set_num_format("#,##0.00;[Red](#,##0.00);\"–\"");

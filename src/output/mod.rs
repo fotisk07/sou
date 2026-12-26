@@ -1,4 +1,5 @@
-mod csv;
+mod archive;
+pub use archive::archive;
 mod pdf;
 mod text;
 mod xlsx;
@@ -15,7 +16,6 @@ pub(crate) enum ReportFormat {
     #[default]
     Text,
     Xlsx,
-    Csv,
     Pdf,
 }
 
@@ -29,17 +29,20 @@ enum RowKind {
 
 struct ReportRow {
     name: String,
-    path: String,
     depth: usize,
     kind: RowKind,
     amounts: Vec<Decimal>,
 }
 
 impl ReportRow {
+    // Display equity as a heading only: its balance closes the report as Net Worth.
+    fn heading_only(&self) -> bool {
+        self.depth == 0 && self.name == "Equity"
+    }
+
     fn root(name: &str, kind: RowKind, amounts: impl Iterator<Item = Decimal>) -> Self {
         Self {
             name: name.into(),
-            path: name.into(),
             depth: 0,
             kind,
             amounts: amounts.collect(),
@@ -61,6 +64,7 @@ impl Report {
         self.rows
             .chunk_by(|_, next| next.depth > 0)
             .map(|section| (&section[0], &section[1..]))
+            .filter(|(root, children)| !root.heading_only() || !children.is_empty())
     }
 }
 
@@ -84,7 +88,6 @@ fn select_rows(columns: &[(String, AccountReport)], depth: usize) -> Vec<ReportR
         parents.push(index);
     }
     let mut rows = Vec::new();
-    let mut path = Vec::new();
     for (index, row) in source.iter().enumerate() {
         let Some(mut kind) = kinds[index] else {
             continue;
@@ -96,11 +99,8 @@ fn select_rows(columns: &[(String, AccountReport)], depth: usize) -> Vec<ReportR
         if row.depth == depth && depth > 0 {
             kind = RowKind::Account;
         }
-        path.truncate(row.depth);
-        path.push(row.account.as_str());
         rows.push(ReportRow {
             name: row.account.clone(),
-            path: path.join("/"),
             depth: row.depth,
             kind,
             amounts: values(index).map(|r| r.amount).collect(),
@@ -109,7 +109,6 @@ fn select_rows(columns: &[(String, AccountReport)], depth: usize) -> Vec<ReportR
         {
             rows.push(ReportRow {
                 name: "(direct)".into(),
-                path: path.join("/"),
                 depth: row.depth + 1,
                 kind: RowKind::Direct,
                 amounts: values(index).map(|r| r.direct).collect(),
@@ -119,12 +118,11 @@ fn select_rows(columns: &[(String, AccountReport)], depth: usize) -> Vec<ReportR
     rows
 }
 
-pub fn statement(
+fn build_report(
     columns: &[(String, AccountReport)],
     metadata: &JournalMetadata,
     depth: usize,
-    format: ReportFormat,
-) -> Result<Option<String>, String> {
+) -> Report {
     let last = &columns.last().expect("at least one report column").1;
     let range = last.range;
     let mut rows = select_rows(columns, depth);
@@ -135,18 +133,15 @@ pub fn statement(
             ("Profit and Loss", text::format_period(range, metadata.year))
         }
         Statement::Bs => {
-            let totals = columns.iter().map(|(_, report)| {
-                report
-                    .rows
-                    .iter()
-                    .filter(|row| row.depth == 0 && row.account != "Assets")
-                    .map(|row| row.amount)
-                    .sum()
-            });
+            // Equity is already assets less liabilities, including the net result.
+            let equity = rows
+                .iter()
+                .find(|row| row.depth == 0 && row.name == "Equity")
+                .expect("built-in equity account");
             rows.push(ReportRow::root(
-                "Total Liabilities and Equity",
+                "Net Worth",
                 RowKind::Result,
-                totals,
+                equity.amounts.iter().copied(),
             ));
             let at = range
                 .to
@@ -160,29 +155,24 @@ pub fn statement(
             ("Balance Sheet", format!("{prefix} {at}"))
         }
     };
-    let report = Report {
+    Report {
         title,
         period,
         has_total_column: last.statement == Statement::Pnl && columns.len() > 1,
         columns: columns.iter().map(|(label, _)| label.clone()).collect(),
         rows,
-    };
-    render(&report, metadata, depth, format)
+    }
 }
 
-fn render(
-    report: &Report,
+pub fn statement(
+    columns: &[(String, AccountReport)],
     metadata: &JournalMetadata,
     depth: usize,
     format: ReportFormat,
 ) -> Result<Option<String>, String> {
+    let report = build_report(columns, metadata, depth);
     let extension = match format {
-        ReportFormat::Text => return Ok(Some(text::report(report, depth))),
-        ReportFormat::Csv => {
-            return csv::report(report)
-                .map(Some)
-                .map_err(|error| format!("failed exporting report: {error}"));
-        }
+        ReportFormat::Text => return Ok(Some(text::report(&report, depth))),
         ReportFormat::Xlsx => "xlsx",
         ReportFormat::Pdf => "pdf",
     };
@@ -192,8 +182,10 @@ fn render(
         ));
     }
     let bytes = match format {
-        ReportFormat::Pdf => pdf::report(report, metadata),
-        _ => xlsx::report(report, metadata).map_err(|error| error.to_string()),
+        ReportFormat::Pdf => {
+            pdf::document(std::slice::from_ref(&report), metadata, report.title, "")
+        }
+        _ => xlsx::report(&report, metadata).map_err(|error| error.to_string()),
     }
     .map_err(|error| format!("failed exporting report: {error}"))?;
     std::io::stdout()

@@ -113,10 +113,10 @@ pub(super) fn report(report: &Report, depth: usize) -> String {
             add_row(&mut builder, root.name.clone(), &root.amounts);
             continue;
         }
-        if builder.count_records() > 1 {
-            builder.push_record(vec![String::new(); report.columns.len() + 1]);
-        }
         if depth > 0 {
+            if builder.count_records() > 1 {
+                builder.push_record(vec![String::new(); report.columns.len() + 1]);
+            }
             let mut heading = vec![String::new(); report.columns.len() + 1];
             heading[0] = root.name.to_uppercase();
             builder.push_record(heading);
@@ -125,7 +125,9 @@ pub(super) fn report(report: &Report, depth: usize) -> String {
             let label = format!("{}{}", "  ".repeat(row.depth), row.name);
             add_row(&mut builder, label, &row.amounts);
         }
-        add_row(&mut builder, format!("Total {}", root.name), &root.amounts);
+        if !root.heading_only() {
+            add_row(&mut builder, format!("Total {}", root.name), &root.amounts);
+        }
     }
     let mut table = builder.build();
     let style = Style::blank().horizontals([
